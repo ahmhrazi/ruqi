@@ -3,7 +3,7 @@ name: Deploy static content to Pages
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "master"]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,11 @@ jobs:
 
       - name: Install dependencies
         run: npm install
+
+      - name: Verify tests and types
+        run: |
+          npm test
+          npm run lint
 
       - name: Build production bundle for GitHub Pages
         env:
