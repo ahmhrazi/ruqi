@@ -18,6 +18,7 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
+import { resolvePublicAsset } from '../../core/media';
 import type { FullAppState } from '../../core/storage';
 import type { StudentProfile } from '../../core/types';
 import { ConfirmDialog } from '../common/ConfirmDialog';
@@ -370,7 +371,7 @@ export const ProfileSetupGate: React.FC<ProfileSetupGateProps> = ({
                   </div>
                 ) : (
                   <img
-                    src="/src/assets/images/hero_learning_adventure_1796069849306.jpg"
+                    src={resolvePublicAsset('/src/assets/images/hero_learning_adventure_1796069849306.jpg')}
                     alt="أدوات التعلم والاستكشاف في أكاديمية رُقي"
                     referrerPolicy="no-referrer"
                     onError={() => setImgError(true)}

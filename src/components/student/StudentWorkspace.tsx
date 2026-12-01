@@ -34,6 +34,7 @@ import {
   selectQuestionsForSession,
 } from '../../core/engine';
 import { getQuestionTypeSpec } from '../../core/questionRegistry';
+import { resolvePublicAsset } from '../../core/media';
 import { soundEffects } from '../../core/sound';
 import type { FullAppState } from '../../core/storage';
 import type {
@@ -546,7 +547,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
                   {activeCard.mediaUrl && (
                     <div className="md:col-span-5 overflow-hidden rounded-2xl border border-[#E3DFD3] bg-white">
                       <img
-                        src={activeCard.mediaUrl}
+                        src={resolvePublicAsset(activeCard.mediaUrl)}
                         alt={activeCard.title}
                         referrerPolicy="no-referrer"
                         className="h-52 w-full object-cover"
@@ -747,7 +748,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
 
             <div className="lg:col-span-5 overflow-hidden rounded-3xl border border-[#E3DFD3] bg-white">
               <img
-                src="/src/assets/images/hero_learning_adventure_1796069849306.jpg"
+                src={resolvePublicAsset('/src/assets/images/hero_learning_adventure_1796069849306.jpg')}
                 alt="مكتب مستكشف المعرفة والكتب والأدوات التعليمية"
                 referrerPolicy="no-referrer"
                 className="h-64 lg:h-full w-full object-cover"

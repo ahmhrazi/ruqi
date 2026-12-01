@@ -9,6 +9,15 @@ export interface BuiltInMediaAsset {
   url: string;
 }
 
+export function resolvePublicAsset(assetPath: string): string {
+  if (!assetPath || !assetPath.startsWith('/src/assets/')) {
+    return assetPath;
+  }
+  const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
+  const normalizedBase = base.endsWith('/') ? base.slice(0, -1) : base;
+  return normalizedBase ? `${normalizedBase}${assetPath}` : assetPath;
+}
+
 export const BUILT_IN_MEDIA_ASSETS: BuiltInMediaAsset[] = [
   {
     id: 'asset_scroll',

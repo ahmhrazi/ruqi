@@ -5,7 +5,11 @@
 
 import React, { useRef, useState } from 'react';
 import { Image as ImageIcon, Trash2, Upload } from 'lucide-react';
-import { BUILT_IN_MEDIA_ASSETS, compressImageFileToDataUrl } from '../../core/media';
+import {
+  BUILT_IN_MEDIA_ASSETS,
+  compressImageFileToDataUrl,
+  resolvePublicAsset,
+} from '../../core/media';
 
 interface MediaPickerProps {
   value?: string;
@@ -104,7 +108,7 @@ export const MediaPicker: React.FC<MediaPickerProps> = ({
                 }`}
               >
                 <img
-                  src={asset.url}
+                  src={resolvePublicAsset(asset.url)}
                   alt={asset.label}
                   referrerPolicy="no-referrer"
                   className="h-16 w-full rounded-md object-cover"
@@ -121,7 +125,7 @@ export const MediaPicker: React.FC<MediaPickerProps> = ({
       {value && (
         <div className="relative w-36 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
           <img
-            src={value}
+            src={resolvePublicAsset(value)}
             alt="معاينة الوسائط المرفقة"
             referrerPolicy="no-referrer"
             className="h-24 w-full object-cover"

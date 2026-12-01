@@ -17,6 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { shuffleArray } from '../../core/engine';
+import { resolvePublicAsset } from '../../core/media';
 import { getQuestionTypeSpec } from '../../core/questionRegistry';
 import { soundEffects } from '../../core/sound';
 import type {
@@ -183,7 +184,7 @@ export const QuestionPlayer: React.FC<QuestionPlayerProps> = ({
       {question.mediaUrl && (
         <div className="overflow-hidden rounded-2xl border border-[#E3DFD3] bg-white">
           <img
-            src={question.mediaUrl}
+            src={resolvePublicAsset(question.mediaUrl)}
             alt="وسائط توضيحية للسؤال"
             referrerPolicy="no-referrer"
             className="max-h-64 w-full object-contain bg-[#F6F5F0]"
@@ -488,7 +489,7 @@ export const QuestionPlayer: React.FC<QuestionPlayerProps> = ({
               >
                 <div className="aspect-[4/3] w-full overflow-hidden rounded-xl bg-[#F6F5F0]">
                   <img
-                    src={opt.imageUrl}
+                    src={resolvePublicAsset(opt.imageUrl)}
                     alt={opt.label}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"

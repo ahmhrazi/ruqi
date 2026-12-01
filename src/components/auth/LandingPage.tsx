@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
+import { resolvePublicAsset } from '../../core/media';
 import type { FullAppState } from '../../core/storage';
 import { RuqiLogo } from '../common/RuqiLogo';
 
@@ -143,7 +144,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                   ) : (
                     <img
-                      src="/src/assets/images/landing_hero_midad_quill_1796072002094.jpg"
+                      src={resolvePublicAsset('/src/assets/images/landing_hero_midad_quill_1796072002094.jpg')}
                       alt="مشهد تعليمي يعبر عن رحلة البحث والمعرفة في أكاديمية رُقي"
                       referrerPolicy="no-referrer"
                       onError={() => setHeroImgFailed(true)}
@@ -192,7 +193,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                   ) : (
                     <img
-                      src="/src/assets/images/landing_story_ink_journey_1796072004307.jpg"
+                      src={resolvePublicAsset('/src/assets/images/landing_story_ink_journey_1796072004307.jpg')}
                       alt="طالبان يقرآن كتاباً مضيئاً تنطلق منه الخرائط والنجوم في قصة أكاديمية رُقي"
                       referrerPolicy="no-referrer"
                       onError={() => setStoryImgFailed(true)}
@@ -279,7 +280,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                 ) : (
                   <img
-                    src="/src/assets/images/landing_adventure_games_1796072003451.jpg"
+                    src={resolvePublicAsset('/src/assets/images/landing_adventure_games_1796072003451.jpg')}
                     alt="قطع ألعاب تعليمية وبطاقات مطابقة وساعة شمسية ووسام تميز"
                     referrerPolicy="no-referrer"
                     onError={() => setGamesImgFailed(true)}
@@ -309,7 +310,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
                 ) : (
                   <img
-                    src="/src/assets/images/hero_learning_adventure_1796069849306.jpg"
+                    src={resolvePublicAsset('/src/assets/images/hero_learning_adventure_1796069849306.jpg')}
                     alt="مشهد تعليمي تفاعلي لمغامرة استكشاف المواد الدراسية"
                     referrerPolicy="no-referrer"
                     onError={() => setCampusImgFailed(true)}
