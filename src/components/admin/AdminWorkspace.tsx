@@ -118,7 +118,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   useEffect(() => {
     if (session.role !== 'owner') return;
     const sec = state.settings.adminSecurity;
-    if (sec && (!sec.signingPublicKeyHex || !sec.signingPrivateKeyHex)) {
+    if (sec && !sec.signingPublicKeyHex) {
       const upgraded = ensureOwnerSigningKeys(sec);
       void actions.saveSettings({ adminSecurity: upgraded });
     }

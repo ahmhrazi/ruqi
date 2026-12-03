@@ -66,9 +66,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   adminPinCode: '',
 };
 
-export const PRESET_LOCK_VERSION = 1;
+export const PRESET_LOCK_VERSION = 2;
 
-// Pre-hashed salted PBKDF2-SHA256 Owner lock (never stores plaintext passcode)
+// Pre-hashed salted PBKDF2-SHA256 Owner lock + Ed25519 PUBLIC verification key only
+// (never stores plaintext passcode or private signing key)
 export const PRESET_OWNER_SECURITY: AdminSecurityConfig = {
   ownerName: 'المشرف العام',
   ownerPasscodeSalt: '2fd41b0ab1b841e82105ecebb1742629',
@@ -76,6 +77,7 @@ export const PRESET_OWNER_SECURITY: AdminSecurityConfig = {
     'pbkdf2:92d5a695b082cbb14aee9f216e9a37c226820d7eaf84b2773a3906d21e28c2c8',
   ownerClaimedAt: 1764796900000,
   presetLockVersion: PRESET_LOCK_VERSION,
+  signingPublicKeyHex: '43b7a6def4a95f3960248834c1d8e08b12b995773dc69a3f32ff0e24427bcd67',
   adminUsers: [],
 };
 
@@ -304,14 +306,18 @@ export const storage = {
     const needsPresetOwnerMigration = Boolean(
       !settingsRecord?.adminSecurity?.ownerPasscodeHash ||
         !settingsRecord?.adminSecurity?.ownerPasscodeSalt ||
+        !settingsRecord?.adminSecurity?.signingPublicKeyHex ||
         (settingsRecord?.adminSecurity?.presetLockVersion ?? 0) < PRESET_LOCK_VERSION
     );
+    const keepMatchingPrivateKey =
+      settingsRecord?.adminSecurity?.signingPublicKeyHex === PRESET_OWNER_SECURITY.signingPublicKeyHex
+        ? settingsRecord?.adminSecurity?.signingPrivateKeyHex
+        : undefined;
     const resolvedSecurity: AdminSecurityConfig = needsPresetOwnerMigration
       ? {
           ...(settingsRecord?.adminSecurity ?? {}),
           ...createPresetOwnerSecurity(),
-          signingPublicKeyHex: settingsRecord?.adminSecurity?.signingPublicKeyHex,
-          signingPrivateKeyHex: settingsRecord?.adminSecurity?.signingPrivateKeyHex,
+          signingPrivateKeyHex: keepMatchingPrivateKey,
           adminUsers: settingsRecord?.adminSecurity?.adminUsers ?? [],
         }
       : settingsRecord!.adminSecurity!;
@@ -398,8 +404,14 @@ export const storage = {
     } else if (
       !existingSettings.adminSecurity?.ownerPasscodeHash ||
       !existingSettings.adminSecurity?.ownerPasscodeSalt ||
+      !existingSettings.adminSecurity?.signingPublicKeyHex ||
       (existingSettings.adminSecurity?.presetLockVersion ?? 0) < PRESET_LOCK_VERSION
     ) {
+      const keepMatchingPrivateKey =
+        existingSettings.adminSecurity?.signingPublicKeyHex ===
+        PRESET_OWNER_SECURITY.signingPublicKeyHex
+          ? existingSettings.adminSecurity?.signingPrivateKeyHex
+          : undefined;
       await putRecord(STORES.SETTINGS, {
         ...existingSettings,
         adminPinEnabled: true,
@@ -408,8 +420,7 @@ export const storage = {
         adminSecurity: {
           ...(existingSettings.adminSecurity ?? {}),
           ...createPresetOwnerSecurity(),
-          signingPublicKeyHex: existingSettings.adminSecurity?.signingPublicKeyHex,
-          signingPrivateKeyHex: existingSettings.adminSecurity?.signingPrivateKeyHex,
+          signingPrivateKeyHex: keepMatchingPrivateKey,
           adminUsers: existingSettings.adminSecurity?.adminUsers ?? [],
         },
       });

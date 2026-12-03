@@ -77,6 +77,7 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
       : []
   );
   const [deviceBound, setDeviceBound] = useState<boolean>(true);
+  const [initialDeviceId, setInitialDeviceId] = useState('');
   const [expiresInDays, setExpiresInDays] = useState<number>(0);
   const [useCustomCode, setUseCustomCode] = useState(false);
   const [customCode, setCustomCode] = useState('');
@@ -84,7 +85,7 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
 
   // Newly issued plain code banner (shown once until dismissed)
   const [issuedBanner, setIssuedBanner] = useState<{
-    userName: string;
+    account: AdminUserAccount;
     plainCode: string;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -125,7 +126,7 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
   const [updatingOwner, setUpdatingOwner] = useState(false);
 
   useEffect(() => {
-    if (!security.signingPublicKeyHex || !security.signingPrivateKeyHex) {
+    if (!security.signingPublicKeyHex) {
       const upgraded = ensureOwnerSigningKeys(security);
       void onSaveSecurity(upgraded);
     }
@@ -163,14 +164,42 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
         customCode: useCustomCode ? customCode : undefined,
         expiresInDays: expiresInDays > 0 ? expiresInDays : null,
       });
-      await onSaveSecurity(result.updatedSecurity);
-      setIssuedBanner({ userName: result.account.name, plainCode: result.plainCode });
+
+      let finalSecurity = result.updatedSecurity;
+      let issuedToken: string | null = null;
+      const trimmedDeviceId = initialDeviceId.trim().toUpperCase();
+      if (deviceBound && trimmedDeviceId) {
+        const activation = issueDeviceActivationToken(result.updatedSecurity, {
+          userId: result.account.id,
+          deviceId: trimmedDeviceId,
+          expiresInDays: expiresInDays > 0 ? expiresInDays : undefined,
+        });
+        finalSecurity = activation.updatedSecurity;
+        issuedToken = activation.token;
+      }
+
+      await onSaveSecurity(finalSecurity);
+      setIssuedBanner({ account: result.account, plainCode: result.plainCode });
       setCopiedCode(false);
+      if (issuedToken) {
+        setIssuedActivationBanner({
+          userName: result.account.name,
+          deviceId: trimmedDeviceId,
+          token: issuedToken,
+        });
+        setCopiedActivationToken(false);
+      }
       setName('');
       setNote('');
+      setInitialDeviceId('');
       setCustomCode('');
       setUseCustomCode(false);
-      onNotify('success', `تم إنشاء رمز دخول خاص للمستخدم "${result.account.name}".`);
+      onNotify(
+        'success',
+        issuedToken
+          ? `تم إنشاء حساب "${result.account.name}" وإصدار مفتاح التفعيل المرتبط بجهازه بنجاح.`
+          : `تم إنشاء رمز دخول خاص للمستخدم "${result.account.name}".`
+      );
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'تعذر إنشاء المستخدم الإداري.');
     } finally {
@@ -216,7 +245,7 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
     try {
       const result = await regenerateAdminUserCode(security, user.id);
       await onSaveSecurity(result.updatedSecurity);
-      setIssuedBanner({ userName: user.name, plainCode: result.plainCode });
+      setIssuedBanner({ account: result.account, plainCode: result.plainCode });
       setCopiedCode(false);
       onNotify('success', `تم إصدار رمز دخول جديد لـ "${user.name}" وإلغاء الرمز السابق.`);
     } catch (err) {
@@ -506,10 +535,10 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-xs font-semibold text-[#83D0D8]">
-                تم إصدار رمز دخول شخصي لـ {issuedBanner.userName}
+                تم إصدار رمز دخول شخصي لـ {issuedBanner.account.name}
               </p>
               <h3 className="font-display text-base sm:text-lg font-bold text-white mt-0.5">
-                انسخ الرمز وأرسله للمستخدم الآن
+                انسخ الرمز الشخصي أو أصدر مفتاح تفعيل لجهاز المعلم
               </h3>
             </div>
             <button
@@ -528,18 +557,32 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
             >
               {issuedBanner.plainCode}
             </span>
-            <button
-              type="button"
-              onClick={() => handleCopyCode(issuedBanner.plainCode)}
-              className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-[#E8D9BB] px-4 py-2 text-xs font-extrabold text-[#102D4B] hover:bg-[#DFCA9F]"
-            >
-              {copiedCode ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-              <span>{copiedCode ? 'تم النسخ' : 'نسخ الرمز'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleCopyCode(issuedBanner.plainCode)}
+                className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-[#E8D9BB] px-4 py-2 text-xs font-extrabold text-[#102D4B] hover:bg-[#DFCA9F]"
+              >
+                {copiedCode ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                <span>{copiedCode ? 'تم النسخ' : 'نسخ الرمز'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActivationTarget(issuedBanner.account);
+                  setActivationDeviceId(issuedBanner.account.lastActivatedDeviceId ?? '');
+                  setActivationExpiryDays(0);
+                }}
+                className="min-h-[40px] inline-flex items-center gap-2 rounded-xl bg-emerald-400 px-4 py-2 text-xs font-extrabold text-emerald-950 hover:bg-emerald-300"
+              >
+                <Smartphone className="h-4 w-4" />
+                <span>إصدار مفتاح لجهاز المعلم (RQACT)</span>
+              </button>
+            </div>
           </div>
 
-          <p className="text-xs text-[#F6F5F0]/80 leading-relaxed">
-            لأسباب أمنية لا يتم حفظ الرمز بصيغته النصية المكشوفة بعد إغلاق هذه البطاقة. إذا نسيه المستخدم يمكنك دائماً الضغط على «إصدار رمز جديد».
+          <p className="text-xs text-[#F6F5F0]/85 leading-relaxed">
+            تنبيه مهم للأجهزة الأخرى: إذا أرسلت للمعلم رابط التطبيق مباشرة دون ملف <span dir="ltr" className="font-mono">ruqi-seed.json</span>، فأصدر له أولاً «مفتاح التفعيل الموقّع (<span dir="ltr" className="font-mono">RQACT...</span>)» برقم جهازه؛ وبمجرد إدخاله على جهازه يتفعل الحساب والرمز الشخصي على ذلك الجهاز تلقائياً.
           </p>
         </div>
       )}
@@ -691,6 +734,25 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
             </div>
           </label>
 
+          {deviceBound && (
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                رقم جهاز المعلم (اختياري — لإصدار مفتاح التفعيل <span dir="ltr" className="font-mono">RQACT</span> فوراً)
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                value={initialDeviceId}
+                onChange={(e) => setInitialDeviceId(e.target.value)}
+                placeholder="RQ-DEV-XXXX-XXXX"
+                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-center font-mono text-sm tracking-wider text-[#102D4B] focus:border-[#3287B8] focus:bg-white focus:outline-none tabular-nums"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                إذا كان المعلم فتح الرابط وأرسل لك رقم جهازه، ألصقه هنا لإصدار مفتاح التفعيل الموقّع مباشرة مع إنشاء الحساب.
+              </p>
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
               مدة صلاحية الرمز
@@ -766,12 +828,15 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
               </button>
             </div>
 
-            <div className="rounded-xl border border-slate-200 bg-[#F6F5F0] p-3.5 text-xs leading-relaxed text-[#102D4B]/85 space-y-1">
+            <div className="rounded-xl border border-slate-200 bg-[#F6F5F0] p-3.5 text-xs leading-relaxed text-[#102D4B]/85 space-y-1.5">
               <p className="font-bold text-[#102D4B]">
-                طريقة تجهيز وإرسال نسخة محلية مقفلة ومقيدة بجهاز المعلم (دون إنترنت):
+                طريقتا تفعيل المعلم على جهاز مختلف (بدون إنترنت أو عبر الرابط):
               </p>
               <p>
-                1) أنشئ حساب المعلم وحدد مواده وصفوفه مع تفعيل «التقييد بجهاز واحد». 2) اضغط «تصدير نسخة لهذا المعلم» لتحميل <span dir="ltr" className="font-mono font-bold">ruqi-seed.json</span> وضعه داخل مجلد <span dir="ltr" className="font-mono font-bold">dist</span> بجانب <span dir="ltr" className="font-mono font-bold">index.html</span> ثم أرسله للمعلم. 3) عند فتح المعلم للوحة الإدارة أول مرة يرسل لك «رقم جهازه» فتضغط «مفتاح تفعيل لجهاز» وترسل له المفتاح الموقّع؛ فلا يعمل الرمز ولا المفتاح على أي جهاز آخر.
+                • <span className="font-bold">الطريقة السريعة (عبر الرابط أو نسخة قائمة):</span> يرسل لك المعلم «رقم هذا الجهاز» (<span dir="ltr" className="font-mono">RQ-DEV-...</span>) فتضعه عند إنشاء الحساب أو عبر زر «مفتاح تفعيل لجهاز»، ثم ترسل له مفتاح <span dir="ltr" className="font-mono font-bold">RQACT...</span> ليدخل به مباشرة على جهازه فقط (ويتفعل رمزه الشخصي على نفس الجهاز تلقائياً بعد التفعيل).
+              </p>
+              <p>
+                • <span className="font-bold">التصدير المسبق مع المناهج (<span dir="ltr" className="font-mono">ruqi-seed.json</span>):</span> اضغط «تصدير نسخة لهذا المعلم» وضع الملف داخل مجلد <span dir="ltr" className="font-mono font-bold">dist</span> بجانب <span dir="ltr" className="font-mono font-bold">index.html</span> قبل إرساله.
               </p>
             </div>
 

@@ -1192,13 +1192,13 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
       adminSecurity: legacySecurity,
     });
     const migrated = await storage.loadAll();
-    expect(migrated.settings.adminSecurity?.presetLockVersion).toBe(1);
+    expect(migrated.settings.adminSecurity?.presetLockVersion).toBe(2);
     expect(migrated.settings.adminSecurity?.ownerPasscodeHash).toBe(
       PRESET_OWNER_SECURITY.ownerPasscodeHash
     );
     expect(migrated.settings.adminSecurity?.adminUsers.map((u) => u.id)).toEqual([created.account.id]);
     expect(migrated.settings.adminSecurity?.signingPublicKeyHex).toBe(
-      created.updatedSecurity.signingPublicKeyHex
+      PRESET_OWNER_SECURITY.signingPublicKeyHex
     );
 
     // Eastern Arabic numerals normalize to ASCII digits cleanly
@@ -1223,8 +1223,93 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
     );
     await storage.saveSettingsPatch({ adminSecurity: customSec });
     const afterCustomReload = await storage.loadAll();
-    expect(afterCustomReload.settings.adminSecurity?.presetLockVersion).toBe(1);
+    expect(afterCustomReload.settings.adminSecurity?.presetLockVersion).toBe(2);
     expect((await verifyAdminAccessCode(afterCustomReload.settings.adminSecurity, 'RotatedOwner99'))?.session.role).toBe('owner');
+  });
+
+  it('activates a remote fresh device (empty adminUsers) via signed RQACT token without prior ruqi-seed and syncs personal code for that device only', async () => {
+    const {
+      claimOwnerPasscode,
+      createAdminUserAccount,
+      issueDeviceActivationToken,
+      verifyAdminLoginAttempt,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS } = await import('../core/storage');
+
+    // Simulate Owner claiming or unlocking Owner passcode (which holds deterministic Ed25519 signing keys)
+    const ownerBase = await claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+      ownerName: 'المشرف العام',
+      passcode: 'OwnerCrossDev#1',
+      confirmPasscode: 'OwnerCrossDev#1',
+    });
+
+    // Simulate Owner logging in when only public key was present (private key derived from Owner passcode)
+    const ownerPublicOnly = {
+      ...ownerBase,
+      signingPrivateKeyHex: undefined,
+    };
+    const ownerUnlock = await verifyAdminLoginAttempt(ownerPublicOnly, 'OwnerCrossDev#1');
+    expect(ownerUnlock.ok).toBe(true);
+    if (!ownerUnlock.ok) throw new Error('expected owner unlock');
+    expect(ownerUnlock.updatedSecurity.signingPrivateKeyHex).toBe(ownerBase.signingPrivateKeyHex);
+
+    // Owner creates teacher account and issues RQACT token for Remote Device B
+    const teacher = await createAdminUserAccount(ownerUnlock.updatedSecurity, {
+      name: 'أ. خالد',
+      permissions: ['curriculum_manage'],
+      scopeMode: 'restricted',
+      allowedSubjectIds: ['subj_quran'],
+      allowedGradeIds: ['g4_quran'],
+      deviceBound: true,
+    });
+    const deviceB = 'RQ-DEV-REM2-9988';
+    const deviceC = 'RQ-DEV-FORW-7766';
+    const issued = issueDeviceActivationToken(teacher.updatedSecurity, {
+      userId: teacher.account.id,
+      deviceId: deviceB,
+    });
+
+    // Remote Device B ONLY has the app's preset public verification key and EMPTY adminUsers[]
+    const remoteDeviceBSecurity = {
+      ownerName: 'المشرف العام',
+      ownerPasscodeSalt: ownerBase.ownerPasscodeSalt,
+      ownerPasscodeHash: ownerBase.ownerPasscodeHash,
+      presetLockVersion: 2,
+      signingPublicKeyHex: ownerBase.signingPublicKeyHex,
+      adminUsers: [],
+    };
+
+    // 1. Remote Device B activates cleanly with RQACT token even though adminUsers was empty!
+    const activationRes = await verifyAdminLoginAttempt(remoteDeviceBSecurity, issued.token, {
+      deviceId: deviceB,
+      activatedTokens: [],
+    });
+    expect(activationRes.ok).toBe(true);
+    if (!activationRes.ok) throw new Error('expected device B activation to succeed');
+    expect(activationRes.session.role).toBe('admin_user');
+    expect(activationRes.session.displayName).toBe('أ. خالد');
+    expect(activationRes.updatedSecurity.adminUsers).toHaveLength(1);
+
+    // 2. Subsequent login on Device B using the short personal code (RQ-XXXX-XXXX) ALSO works now!
+    const personalCodeLoginB = await verifyAdminLoginAttempt(
+      activationRes.updatedSecurity,
+      teacher.plainCode,
+      {
+        deviceId: deviceB,
+        activatedTokens: [issued.token],
+      }
+    );
+    expect(personalCodeLoginB.ok).toBe(true);
+
+    // 3. Forwarding RQACT token or personal code to Device C STILL fails!
+    const forwardedTokenC = await verifyAdminLoginAttempt(remoteDeviceBSecurity, issued.token, {
+      deviceId: deviceC,
+      activatedTokens: [],
+    });
+    expect(forwardedTokenC.ok).toBe(false);
+    if (!forwardedTokenC.ok) {
+      expect(forwardedTokenC.reason).toBe('device_mismatch');
+    }
   });
 });
 

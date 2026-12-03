@@ -408,6 +408,12 @@ export const ProfileSetupGate: React.FC<ProfileSetupGateProps> = ({
         </div>
       </main>
 
+      <footer className="border-t border-[#E3DFD3] bg-white/70 px-4 py-4 text-center">
+        <p className="text-xs text-[#102D4B]/65">
+          جميع الحقوق محفوظة © 2026 أكاديمية رُقي · إعداد وتصميم: المعلمة راقية العبدي
+        </p>
+      </footer>
+
       {deleteTarget && (
         <ConfirmDialog
           open={!!deleteTarget}

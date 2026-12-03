@@ -138,7 +138,7 @@ export const PinModal: React.FC<PinModalProps> = ({
           result.newlyActivatedToken,
           result.session.role === 'admin_user' ? result.updatedSecurity : undefined
         );
-      } else if (result.session.role === 'admin_user') {
+      } else if (result.updatedSecurity !== activeSecurity) {
         await onSaveSecurity(result.updatedSecurity);
       }
       setAccessCode('');

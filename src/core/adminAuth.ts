@@ -31,6 +31,9 @@ export interface DeviceActivationPayload {
   gids: string[];
   iat: number;
   exp?: number;
+  cp?: string; // masked code prefix
+  cs?: string; // salted PBKDF2 codeSalt (non-plaintext)
+  ch?: string; // salted PBKDF2 codeHash (non-plaintext)
 }
 
 export type AdminLoginAttemptResult =
@@ -219,6 +222,24 @@ function base64UrlToBytes(b64url: string): Uint8Array {
   return bytes;
 }
 
+export async function deriveOwnerSigningKeypair(
+  passcode: string,
+  saltHex: string
+): Promise<{ signingPublicKeyHex: string; signingPrivateKeyHex: string }> {
+  const encoder = new TextEncoder();
+  const normalized = normalizeAccessCode(passcode);
+  const fullSalt = `ruqi-ed25519-owner-v1:${saltHex}`;
+  const seed = await pbkdf2Async(sha256, encoder.encode(normalized), encoder.encode(fullSalt), {
+    c: 50_000,
+    dkLen: 32,
+  });
+  const { secretKey, publicKey } = ed.keygen(seed);
+  return {
+    signingPublicKeyHex: ed.etc.bytesToHex(publicKey),
+    signingPrivateKeyHex: ed.etc.bytesToHex(secretKey),
+  };
+}
+
 export function ensureOwnerSigningKeys(security: AdminSecurityConfig): AdminSecurityConfig {
   if (security.signingPublicKeyHex && security.signingPrivateKeyHex) {
     return security;
@@ -245,15 +266,15 @@ export async function claimOwnerPasscode(
 
   const salt = generateSaltHex();
   const hash = await derivePasscodeHash(params.passcode, salt);
-  const { secretKey, publicKey } = ed.keygen(getRandomBytes(32));
+  const signingKeys = await deriveOwnerSigningKeypair(params.passcode, salt);
   return {
     ownerName: params.ownerName?.trim() || 'المشرف العام',
     ownerPasscodeSalt: salt,
     ownerPasscodeHash: hash,
     ownerClaimedAt: Date.now(),
-    presetLockVersion: 1,
-    signingPublicKeyHex: ed.etc.bytesToHex(publicKey),
-    signingPrivateKeyHex: ed.etc.bytesToHex(secretKey),
+    presetLockVersion: 2,
+    signingPublicKeyHex: signingKeys.signingPublicKeyHex,
+    signingPrivateKeyHex: signingKeys.signingPrivateKeyHex,
     adminUsers: settings.adminSecurity?.adminUsers ?? [],
   };
 }
@@ -289,6 +310,18 @@ export async function changeOwnerPasscode(
     }
   }
 
+  // Preserve existing Ed25519 signing keys (or derive from currentPasscode if missing) so
+  // previously distributed device-verification public keys continue verifying new tokens
+  let signingPublicKeyHex = security.signingPublicKeyHex;
+  let signingPrivateKeyHex = security.signingPrivateKeyHex;
+  if (!signingPrivateKeyHex) {
+    const derived = await deriveOwnerSigningKeypair(params.currentPasscode, security.ownerPasscodeSalt);
+    if (!signingPublicKeyHex || timingSafeEqualStrings(derived.signingPublicKeyHex, signingPublicKeyHex)) {
+      signingPublicKeyHex = derived.signingPublicKeyHex;
+      signingPrivateKeyHex = derived.signingPrivateKeyHex;
+    }
+  }
+
   const salt = generateSaltHex();
   const hash = await derivePasscodeHash(params.newPasscode, salt);
   return {
@@ -296,7 +329,9 @@ export async function changeOwnerPasscode(
     ownerName: params.ownerName?.trim() || security.ownerName || 'المشرف العام',
     ownerPasscodeSalt: salt,
     ownerPasscodeHash: hash,
-    presetLockVersion: security.presetLockVersion ?? 1,
+    presetLockVersion: security.presetLockVersion ?? 2,
+    signingPublicKeyHex,
+    signingPrivateKeyHex,
   };
 }
 
@@ -340,6 +375,9 @@ export function issueDeviceActivationToken(
     gids: user.scopeMode === 'restricted' ? [...(user.allowedGradeIds ?? [])] : [],
     iat: now,
     ...(explicitExp ? { exp: explicitExp } : {}),
+    cp: user.codePrefix,
+    cs: user.codeSalt,
+    ch: user.codeHash,
   };
 
   const encoder = new TextEncoder();
@@ -523,11 +561,37 @@ export async function verifyAdminLoginAttempt(
       const updatedUsers = [...security.adminUsers];
       updatedUsers[idx] = {
         ...account,
+        lastActivatedDeviceId: payload.did,
         usageCount: (account.usageCount ?? 0) + 1,
         lastUsedAt: now,
         updatedAt: now,
       };
       nextSecurity = { ...security, adminUsers: updatedUsers };
+    } else if (payload.cs && payload.ch) {
+      // Automatically provision the activated delegated account on this teacher's device
+      const syncedAccount: AdminUserAccount = {
+        id: payload.uid,
+        name: payload.name,
+        codePrefix: payload.cp || 'RQ-••••',
+        codeSalt: payload.cs,
+        codeHash: payload.ch,
+        permissions: [...payload.perms],
+        scopeMode: payload.sm,
+        allowedSubjectIds: [...payload.sids],
+        allowedGradeIds: [...payload.gids],
+        deviceBound: true,
+        lastActivatedDeviceId: payload.did,
+        status: 'active',
+        expiresAt: payload.exp,
+        usageCount: 1,
+        lastUsedAt: now,
+        createdAt: payload.iat,
+        updatedAt: now,
+      };
+      nextSecurity = {
+        ...security,
+        adminUsers: [syncedAccount, ...security.adminUsers.filter((u) => u.id !== payload.uid)],
+      };
     }
 
     return {
@@ -554,6 +618,21 @@ export async function verifyAdminLoginAttempt(
     security.ownerPasscodeHash
   );
   if (isOwner) {
+    let nextSecurity = security;
+    if (!security.signingPrivateKeyHex) {
+      const derived = await deriveOwnerSigningKeypair(cleanCode, security.ownerPasscodeSalt);
+      if (
+        !security.signingPublicKeyHex ||
+        timingSafeEqualStrings(derived.signingPublicKeyHex, security.signingPublicKeyHex)
+      ) {
+        nextSecurity = {
+          ...security,
+          signingPublicKeyHex: derived.signingPublicKeyHex,
+          signingPrivateKeyHex: derived.signingPrivateKeyHex,
+        };
+      }
+    }
+
     return {
       ok: true,
       session: {
@@ -562,7 +641,7 @@ export async function verifyAdminLoginAttempt(
         permissions: [...ALL_ADMIN_PERMISSIONS],
         authenticatedAt: now,
       },
-      updatedSecurity: security,
+      updatedSecurity: nextSecurity,
     };
   }
 

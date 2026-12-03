@@ -244,6 +244,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </p>
                   </div>
                 </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E3DFD3] bg-[#F6F5F0] px-4 py-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#102D4B] text-[#E8D9BB]">
+                      <Feather className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <p className="font-display text-sm font-bold text-[#102D4B]">
+                        إعداد وتصميم: المعلمة راقية العبدي
+                      </p>
+                      <p className="text-[11px] text-[#102D4B]/65">
+                        تجربة تعليمية عربية مصممة بعناية لدعم الطالب والمعلم
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#102D4B]/60 tabular-nums">
+                    أكاديمية رُقي · © 2026
+                  </span>
+                </div>
               </div>
             </div>
           </div>
@@ -372,9 +391,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       <footer className="border-t border-[#E3DFD3] bg-white/80 py-6 pb-[calc(1.5rem+env(safe-area-inset-bottom))] px-4">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 text-xs text-[#102D4B]/65">
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <RuqiLogo variant="light" compact />
-            <span className="hidden sm:inline">أكاديمية رُقي · ارتقِ بعلمك · تعمل محلياً دون اتصال بالإنترنت</span>
+            <span>
+              جميع الحقوق محفوظة © 2026 أكاديمية رُقي · إعداد وتصميم: المعلمة راقية العبدي
+            </span>
           </div>
           <div className="flex items-center gap-4">
             <button

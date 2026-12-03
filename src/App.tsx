@@ -540,7 +540,9 @@ export default function App() {
         }`}
       >
         <div className="mx-auto flex max-w-7xl flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#102D4B]/65 text-center sm:text-right">
-          <span>أكاديمية رُقي (RUQI ACADEMY) · ارتقِ بعلمك · تعمل محلياً دون اتصال بالإنترنت</span>
+          <span>
+            جميع الحقوق محفوظة © 2026 أكاديمية رُقي (RUQI ACADEMY) · إعداد وتصميم: المعلمة راقية العبدي
+          </span>
           <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4">
             <button
               type="button"
