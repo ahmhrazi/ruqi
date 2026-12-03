@@ -228,6 +228,60 @@ export type SoundPackId = 'classic_chime' | 'arcade_playful' | 'wooden_calm';
 
 export type ReadingFontScale = 'normal' | 'large' | 'xlarge';
 
+export type AdminPermission =
+  | 'curriculum_manage'
+  | 'curriculum_transfer'
+  | 'game_settings';
+
+export interface AdminUserAccount {
+  id: string;
+  name: string;
+  note?: string;
+  codePrefix: string;
+  codeSalt: string;
+  codeHash: string;
+  permissions: AdminPermission[];
+  scopeMode?: 'all' | 'restricted';
+  allowedSubjectIds?: string[];
+  allowedGradeIds?: string[];
+  deviceBound?: boolean;
+  lastActivatedDeviceId?: string;
+  status: 'active' | 'suspended';
+  expiresAt?: number;
+  usageCount: number;
+  lastUsedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdminSecurityConfig {
+  ownerName: string;
+  ownerPasscodeSalt: string;
+  ownerPasscodeHash: string;
+  ownerClaimedAt?: number;
+  signingPublicKeyHex?: string;
+  signingPrivateKeyHex?: string;
+  adminUsers: AdminUserAccount[];
+}
+
+export type AdminSession =
+  | {
+      role: 'owner';
+      displayName: string;
+      permissions: AdminPermission[];
+      authenticatedAt: number;
+    }
+  | {
+      role: 'admin_user';
+      userId: string;
+      displayName: string;
+      permissions: AdminPermission[];
+      scopeMode: 'all' | 'restricted';
+      allowedSubjectIds: string[];
+      allowedGradeIds: string[];
+      authenticatedAt: number;
+    };
+
 export interface AppSettings {
   id: 'default';
   soundEnabled: boolean;
@@ -240,7 +294,10 @@ export interface AppSettings {
   defaultQuizQuestionCount: number;
   defaultDifficultyFilter: 'all' | DifficultyLevel;
   adminPinEnabled: boolean;
-  adminPinCode: string; // 4-digit optional PIN
+  adminPinCode: string; // Deprecated legacy field; kept empty
+  adminSecurity?: AdminSecurityConfig;
+  deviceId?: string;
+  activatedDeviceTokens?: string[];
 }
 
 export interface CurriculumSnapshot {
@@ -269,4 +326,22 @@ export interface BackupBundle {
     achievements: UnlockedAchievement[];
     settings: AppSettings;
   };
+}
+
+export interface PreseedBundle {
+  schemaVersion: number;
+  kind: 'ruqi_preseed';
+  exportedAt: number;
+  issuedToName?: string;
+  curriculum: CurriculumSnapshot;
+  adminSecurity: AdminSecurityConfig;
+  gameSettings?: Pick<
+    AppSettings,
+    | 'soundEnabled'
+    | 'soundPack'
+    | 'defaultQuestionTimeSeconds'
+    | 'defaultQuizQuestionCount'
+    | 'defaultDifficultyFilter'
+    | 'skipWelcomeGate'
+  >;
 }

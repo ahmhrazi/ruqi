@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -12,34 +12,47 @@ import {
   Download,
   Edit3,
   FolderTree,
+  KeyRound,
+  Lock,
   Plus,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Trash2,
   Upload,
   Volume2,
 } from 'lucide-react';
+import {
+  hasAdminPermission,
+  isGradeAllowedForSession,
+  isSubjectAllowedForSession,
+} from '../../core/adminAuth';
 import { getQuestionTypeSpec } from '../../core/questionRegistry';
 import { SOUND_PACKS, soundEffects } from '../../core/sound';
 import { FullAppState, storage } from '../../core/storage';
 import type {
+  AdminSession,
   AppSettings,
   BackupBundle,
   CurriculumSnapshot,
   DifficultyLevel,
   Grade,
   Lesson,
+  PreseedBundle,
   Question,
   SoundPackId,
   Subject,
   Unit,
 } from '../../core/types';
 import { ConfirmDialog } from '../common/ConfirmDialog';
+import { AdminAccessManager } from './AdminAccessManager';
 import { LessonEditorModal } from './LessonEditorModal';
 import { QuestionEditorModal } from './QuestionEditorModal';
 
 interface AdminWorkspaceProps {
   state: FullAppState;
+  session: AdminSession;
+  onLockAdmin: () => void;
   actions: {
     saveSubject: (input: Omit<Subject, 'id' | 'createdAt' | 'updatedAt' | 'order'> & { id?: string; order?: number }) => Promise<Subject>;
     deleteSubject: (subjectId: string) => Promise<void>;
@@ -60,15 +73,46 @@ interface AdminWorkspaceProps {
     importCurriculumJson: (snapshot: CurriculumSnapshot, mode: 'replace' | 'merge') => Promise<void>;
     exportFullBackupJson: () => Promise<BackupBundle>;
     importFullBackupJson: (bundle: BackupBundle) => Promise<void>;
+    exportPreseedJson: (targetUserId?: string) => Promise<PreseedBundle>;
     resetToDemoCurriculum: () => Promise<void>;
     resetProgressOnly: () => Promise<void>;
   };
 }
 
-type AdminSection = 'curriculum' | 'backup' | 'settings';
+type AdminSection = 'curriculum' | 'backup' | 'settings' | 'permissions';
 
-export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }) => {
-  const [section, setSection] = useState<AdminSection>('curriculum');
+export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
+  state,
+  session,
+  onLockAdmin,
+  actions,
+}) => {
+  const availableTabs = useMemo(() => {
+    const tabs: Array<{ id: AdminSection; label: string; icon: typeof FolderTree }> = [];
+    if (hasAdminPermission(session, 'curriculum_manage')) {
+      tabs.push({ id: 'curriculum', label: 'شجرة المنهج والأسئلة', icon: FolderTree });
+    }
+    if (hasAdminPermission(session, 'curriculum_transfer') || session.role === 'owner') {
+      tabs.push({ id: 'backup', label: 'الاستيراد والنسخ الاحتياطي', icon: Database });
+    }
+    if (hasAdminPermission(session, 'game_settings') || session.role === 'owner') {
+      tabs.push({ id: 'settings', label: 'إعدادات اللعب والأمان', icon: Settings });
+    }
+    if (session.role === 'owner') {
+      tabs.push({ id: 'permissions', label: 'المشرفون والرموز', icon: KeyRound });
+    }
+    return tabs;
+  }, [session]);
+
+  const [section, setSection] = useState<AdminSection>(
+    availableTabs[0]?.id ?? 'curriculum'
+  );
+
+  useEffect(() => {
+    if (availableTabs.length > 0 && !availableTabs.some((t) => t.id === section)) {
+      setSection(availableTabs[0].id);
+    }
+  }, [availableTabs, section]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(state.subjects[0]?.id ?? '');
   const [selectedGradeId, setSelectedGradeId] = useState<string>(state.grades[0]?.id ?? '');
   const [selectedUnitId, setSelectedUnitId] = useState<string>(state.units[0]?.id ?? '');
@@ -105,15 +149,29 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
   const backupFileRef = useRef<HTMLInputElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
-  // Keep selections valid when items change or delete
+  const isOwner = session.role === 'owner';
+
+  // Keep selections valid and scoped to the signed-in admin session
+  const visibleSubjects = useMemo(
+    () => state.subjects.filter((s) => isSubjectAllowedForSession(session, s.id, state.grades)),
+    [session, state.grades, state.subjects]
+  );
+
   const currentSubject = useMemo(
-    () => state.subjects.find((s) => s.id === selectedSubjectId) ?? state.subjects[0],
-    [selectedSubjectId, state.subjects]
+    () => visibleSubjects.find((s) => s.id === selectedSubjectId) ?? visibleSubjects[0],
+    [selectedSubjectId, visibleSubjects]
   );
 
   const gradesForSubject = useMemo(
-    () => (currentSubject ? state.grades.filter((g) => g.subjectId === currentSubject.id) : []),
-    [currentSubject, state.grades]
+    () =>
+      currentSubject
+        ? state.grades.filter(
+            (g) =>
+              g.subjectId === currentSubject.id &&
+              isGradeAllowedForSession(session, g.id, state.grades)
+          )
+        : [],
+    [currentSubject, session, state.grades]
   );
 
   const currentGrade = useMemo(
@@ -173,38 +231,42 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
     e.preventDefault();
     if (!entityForm || !entityForm.name.trim()) return;
 
-    if (entityForm.kind === 'subject') {
-      const saved = await actions.saveSubject({
-        id: entityForm.id,
-        name: entityForm.name,
-        description: entityForm.description,
-        accentColor: entityForm.accentColor,
-        iconName: 'BookOpen',
-        isDemo: false,
-      });
-      setSelectedSubjectId(saved.id);
-      showNotice('success', 'تم حفظ المادة الدراسية بنجاح.');
-    } else if (entityForm.kind === 'grade' && currentSubject) {
-      const saved = await actions.saveGrade({
-        id: entityForm.id,
-        subjectId: currentSubject.id,
-        name: entityForm.name,
-        description: entityForm.description,
-      });
-      setSelectedGradeId(saved.id);
-      showNotice('success', 'تم حفظ الصف الدراسي بنجاح.');
-    } else if (entityForm.kind === 'unit' && currentGrade) {
-      const saved = await actions.saveUnit({
-        id: entityForm.id,
-        gradeId: currentGrade.id,
-        title: entityForm.name,
-        description: entityForm.description,
-        isDemo: false,
-      });
-      setSelectedUnitId(saved.id);
-      showNotice('success', 'تم حفظ الوحدة بنجاح.');
+    try {
+      if (entityForm.kind === 'subject') {
+        const saved = await actions.saveSubject({
+          id: entityForm.id,
+          name: entityForm.name,
+          description: entityForm.description,
+          accentColor: entityForm.accentColor,
+          iconName: 'BookOpen',
+          isDemo: false,
+        });
+        setSelectedSubjectId(saved.id);
+        showNotice('success', 'تم حفظ المادة الدراسية بنجاح.');
+      } else if (entityForm.kind === 'grade' && currentSubject) {
+        const saved = await actions.saveGrade({
+          id: entityForm.id,
+          subjectId: currentSubject.id,
+          name: entityForm.name,
+          description: entityForm.description,
+        });
+        setSelectedGradeId(saved.id);
+        showNotice('success', 'تم حفظ الصف الدراسي بنجاح.');
+      } else if (entityForm.kind === 'unit' && currentGrade) {
+        const saved = await actions.saveUnit({
+          id: entityForm.id,
+          gradeId: currentGrade.id,
+          title: entityForm.name,
+          description: entityForm.description,
+          isDemo: false,
+        });
+        setSelectedUnitId(saved.id);
+        showNotice('success', 'تم حفظ الوحدة بنجاح.');
+      }
+      setEntityForm(null);
+    } catch (err) {
+      showNotice('error', err instanceof Error ? err.message : 'تعذر حفظ التغييرات.');
     }
-    setEntityForm(null);
   };
 
   const handleImportCurriculumFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -247,40 +309,54 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
     <div className="min-h-[calc(100dvh-65px)] bg-slate-50 text-slate-900">
       <div className="mx-auto max-w-7xl px-3 sm:px-4 py-5 sm:py-8 space-y-6">
         {/* Distinct Admin Header Toolbar */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
           <div>
             <p className="text-xs font-semibold text-slate-500">
-              بيئة تأليف المناهج المحلية · تخزين IndexedDB
+              {session.role === 'owner'
+                ? `المشرف العام: ${session.displayName} · صلاحية كاملة`
+                : `مستخدم إداري: ${session.displayName} · ${
+                    session.scopeMode === 'restricted'
+                      ? 'صلاحية مقيدة بمواد وصفوف محددة'
+                      : 'المواد والصفوف مقفلة للمشرف العام'
+                  }`}
             </p>
             <h1 className="mt-1 font-display text-xl sm:text-2xl font-bold text-slate-900">
               لوحة إدارة المحتوى التعليمي
             </h1>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1">
-            {[
-              { id: 'curriculum' as AdminSection, label: 'شجرة المنهج والأسئلة', icon: FolderTree },
-              { id: 'backup' as AdminSection, label: 'الاستيراد والنسخ الاحتياطي', icon: Database },
-              { id: 'settings' as AdminSection, label: 'إعدادات اللعب والأمان', icon: Settings },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = section === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setSection(tab.id)}
-                  className={`min-h-[44px] sm:min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
-                    active
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  <span>{tab.label}</span>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 flex-1 sm:flex-none">
+              {availableTabs.map((tab) => {
+                const Icon = tab.icon;
+                const active = section === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSection(tab.id)}
+                    className={`min-h-[44px] sm:min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={onLockAdmin}
+              className="min-h-[44px] sm:min-h-[40px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 whitespace-nowrap shrink-0"
+              title="قفل لوحة الإدارة فوراً"
+            >
+              <Lock className="h-3.5 w-3.5" />
+              <span>قفل الإدارة</span>
+            </button>
           </div>
         </div>
 
@@ -301,113 +377,138 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Column 1: Subjects & Grades */}
             <div className="lg:col-span-3 space-y-5">
+              {!isOwner && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 leading-relaxed flex items-start gap-2">
+                  <Lock className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
+                  <span>المواد والصفوف مهيأة ومقفلة من المشرف العام. يمكنك إدارة الوحدات والدروس والأسئلة داخل نطاقك المخصص فقط.</span>
+                </div>
+              )}
+
               {/* Subjects Panel */}
               <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-sm font-bold text-slate-900">1. المواد الدراسية</h2>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setEntityForm({
-                        kind: 'subject',
-                        name: '',
-                        description: '',
-                        accentColor: '#3287B8',
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    مادة
-                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEntityForm({
+                          kind: 'subject',
+                          name: '',
+                          description: '',
+                          accentColor: '#3287B8',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      مادة
+                    </button>
+                  )}
                 </div>
 
-                <div className="space-y-1.5">
-                  {state.subjects.map((subj) => {
-                    const active = currentSubject?.id === subj.id;
-                    return (
-                      <div
-                        key={subj.id}
-                        className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 transition-colors ${
-                          active
-                            ? 'border-slate-900 bg-slate-900 text-white'
-                            : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setSelectedSubjectId(subj.id)}
-                          className="flex-1 text-right text-sm font-semibold truncate"
+                {visibleSubjects.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-1">
+                    {isOwner
+                      ? 'لا توجد مواد دراسية بعد. أضف أول مادة للبدء.'
+                      : 'لا توجد مواد أو صفوف مخصصة لحسابك حالياً.'}
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {visibleSubjects.map((subj) => {
+                      const active = currentSubject?.id === subj.id;
+                      return (
+                        <div
+                          key={subj.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 transition-colors ${
+                            active
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                          }`}
                         >
-                          {subj.name} {subj.isDemo ? '(تجريبي)' : ''}
-                        </button>
-                        <div className="flex items-center gap-0.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() =>
-                              setEntityForm({
-                                kind: 'subject',
-                                id: subj.id,
-                                name: subj.name,
-                                description: subj.description,
-                                accentColor: subj.accentColor,
-                              })
-                            }
-                            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
-                            aria-label="تعديل المادة"
+                            onClick={() => setSelectedSubjectId(subj.id)}
+                            className="flex-1 text-right text-sm font-semibold truncate"
                           >
-                            <Edit3 className="h-4 w-4" />
+                            {subj.name} {subj.isDemo ? '(تجريبي)' : ''}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmState({
-                                open: true,
-                                title: 'حذف المادة الدراسية',
-                                message: `هل أنت متأكد من حذف مادة "${subj.name}" وجميع الصفوف والوحدات والدروس والأسئلة التابعة لها؟`,
-                                onConfirm: async () => {
-                                  await actions.deleteSubject(subj.id);
-                                  setConfirmState(null);
-                                  showNotice('success', 'تم حذف المادة وملحقاتها.');
-                                },
-                              })
-                            }
-                            className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
-                            aria-label="حذف المادة"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {isOwner && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEntityForm({
+                                    kind: 'subject',
+                                    id: subj.id,
+                                    name: subj.name,
+                                    description: subj.description,
+                                    accentColor: subj.accentColor,
+                                  })
+                                }
+                                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
+                                aria-label="تعديل المادة"
+                              >
+                                <Edit3 className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmState({
+                                    open: true,
+                                    title: 'حذف المادة الدراسية',
+                                    message: `هل أنت متأكد من حذف مادة "${subj.name}" وجميع الصفوف والوحدات والدروس والأسئلة التابعة لها؟`,
+                                    onConfirm: async () => {
+                                      await actions.deleteSubject(subj.id);
+                                      setConfirmState(null);
+                                      showNotice('success', 'تم حذف المادة وملحقاتها.');
+                                    },
+                                  })
+                                }
+                                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
+                                aria-label="حذف المادة"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Grades Panel */}
               <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-sm font-bold text-slate-900">2. الصفوف الدراسية</h2>
-                  <button
-                    type="button"
-                    disabled={!currentSubject}
-                    onClick={() =>
-                      setEntityForm({
-                        kind: 'grade',
-                        name: '',
-                        description: '',
-                        accentColor: '#3287B8',
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    صف
-                  </button>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      disabled={!currentSubject}
+                      onClick={() =>
+                        setEntityForm({
+                          kind: 'grade',
+                          name: '',
+                          description: '',
+                          accentColor: '#3287B8',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      صف
+                    </button>
+                  )}
                 </div>
 
                 {gradesForSubject.length === 0 ? (
-                  <p className="text-xs text-slate-500">أضف صفاً دراسياً لهذه المادة.</p>
+                  <p className="text-xs text-slate-500">
+                    {isOwner
+                      ? 'أضف صفاً دراسياً لهذه المادة.'
+                      : 'لا توجد صفوف مخصصة لحسابك ضمن هذه المادة.'}
+                  </p>
                 ) : (
                   <div className="space-y-1.5">
                     {gradesForSubject.map((grade) => {
@@ -428,43 +529,45 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
                           >
                             {grade.name}
                           </button>
-                          <div className="flex items-center gap-0.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setEntityForm({
-                                  kind: 'grade',
-                                  id: grade.id,
-                                  name: grade.name,
-                                  description: grade.description,
-                                  accentColor: '#3287B8',
-                                })
-                              }
-                              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
-                              aria-label="تعديل الصف"
-                            >
-                              <Edit3 className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmState({
-                                  open: true,
-                                  title: 'حذف الصف الدراسي',
-                                  message: `سيتم حذف "${grade.name}" وجميع وحداته ودروسه وأسئلته. هل تريد المتابعة؟`,
-                                  onConfirm: async () => {
-                                    await actions.deleteGrade(grade.id);
-                                    setConfirmState(null);
-                                    showNotice('success', 'تم حذف الصف الدراسي.');
-                                  },
-                                })
-                              }
-                              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
-                              aria-label="حذف الصف"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
+                          {isOwner && (
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEntityForm({
+                                    kind: 'grade',
+                                    id: grade.id,
+                                    name: grade.name,
+                                    description: grade.description,
+                                    accentColor: '#3287B8',
+                                  })
+                                }
+                                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
+                                aria-label="تعديل الصف"
+                              >
+                                <Edit3 className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setConfirmState({
+                                    open: true,
+                                    title: 'حذف الصف الدراسي',
+                                    message: `سيتم حذف "${grade.name}" وجميع وحداته ودروسه وأسئلته. هل تريد المتابعة؟`,
+                                    onConfirm: async () => {
+                                      await actions.deleteGrade(grade.id);
+                                      setConfirmState(null);
+                                      showNotice('success', 'تم حذف الصف الدراسي.');
+                                    },
+                                  })
+                                }
+                                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg opacity-80 hover:bg-black/10 hover:opacity-100"
+                                aria-label="حذف الصف"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
@@ -875,95 +978,108 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                النسخ الاحتياطي الشامل (المنهج + تقدم الطالب)
-              </h2>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                احفظ نسخة احتياطية كاملة تشمل جميع المناهج ونقاط الطالب ومحاولاته وإنجازاته وإعداداته، مع فحص سلامة البيانات عند الاستعادة.
-              </p>
+            {session.role === 'owner' ? (
+              <>
+                <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    النسخ الاحتياطي الشامل (المنهج + تقدم الطالب + الصلاحيات)
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    احفظ نسخة احتياطية كاملة تشمل جميع المناهج ونقاط الطالب وإعداداته، بالإضافة إلى قفل المشرف العام ورموز المستخدمين الإداريين المصرّح لهم.
+                  </p>
 
-              <div className="flex flex-wrap gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const bundle = await actions.exportFullBackupJson();
-                    downloadJson(bundle, `ruqi-academy-full-backup-${Date.now()}.json`);
-                    showNotice('success', 'تم تصدير النسخة الاحتياطية الكاملة.');
-                  }}
-                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#3287B8] px-5 py-2 text-sm font-bold text-white hover:bg-[#276E98]"
-                >
-                  <Download className="h-4 w-4" />
-                  تصدير نسخة احتياطية كاملة
-                </button>
+                  <div className="flex flex-wrap gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const bundle = await actions.exportFullBackupJson();
+                        downloadJson(bundle, `ruqi-academy-full-backup-${Date.now()}.json`);
+                        showNotice('success', 'تم تصدير النسخة الاحتياطية الكاملة.');
+                      }}
+                      className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#3287B8] px-5 py-2 text-sm font-bold text-white hover:bg-[#276E98]"
+                    >
+                      <Download className="h-4 w-4" />
+                      تصدير نسخة احتياطية كاملة
+                    </button>
 
-                <input
-                  ref={backupFileRef}
-                  type="file"
-                  accept="application/json"
-                  onChange={handleImportBackupFile}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => backupFileRef.current?.click()}
-                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
-                >
-                  <Upload className="h-4 w-4" />
-                  استعادة نسخة احتياطية
-                </button>
-              </div>
-            </div>
+                    <input
+                      ref={backupFileRef}
+                      type="file"
+                      accept="application/json"
+                      onChange={handleImportBackupFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => backupFileRef.current?.click()}
+                      className="min-h-[44px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2 text-sm font-bold text-slate-800 hover:bg-slate-50"
+                    >
+                      <Upload className="h-4 w-4" />
+                      استعادة نسخة احتياطية
+                    </button>
+                  </div>
+                </div>
 
-            <div className="md:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900">
-                  إعادة ضبط البيانات التجريبية أو سجل الطالب
-                </h3>
-                <p className="text-xs text-slate-500">
-                  يمكنك إعادة استعادة المحتوى التجريبي لمادة التاريخ للصف الخامس أو تصفير نقاط الطالب فقط.
+                <div className="md:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-slate-900">
+                      إعادة ضبط البيانات التجريبية أو سجل الطالب
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      يمكنك إعادة استعادة المحتوى التجريبي لمادة التاريخ للصف الخامس أو تصفير نقاط الطالب فقط.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          open: true,
+                          title: 'تصفير تقدم الطالب',
+                          message: 'سيتم حذف نقاط الطالب ومحاولاته والشارات مع الإبقاء على المناهج والدروس كما هي.',
+                          onConfirm: async () => {
+                            await actions.resetProgressOnly();
+                            setConfirmState(null);
+                            showNotice('success', 'تم تصفير سجل الطالب بنجاح.');
+                          },
+                        })
+                      }
+                      className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      <RotateCcw className="h-4 w-4" />
+                      تصفير تقدم الطالب فقط
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmState({
+                          open: true,
+                          title: 'استعادة المحتوى التجريبي الافتراضي',
+                          message: 'سيتم استبدال المناهج الحالية بالمحتوى التجريبي الأولي لمادة التاريخ للصف الخامس.',
+                          onConfirm: async () => {
+                            await actions.resetToDemoCurriculum();
+                            setConfirmState(null);
+                            showNotice('success', 'تمت استعادة البيانات التجريبية الأولية.');
+                          },
+                        })
+                      }
+                      className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      استعادة المحتوى التجريبي
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-2 flex flex-col justify-center">
+                <h2 className="font-display text-base font-bold text-slate-900">
+                  النسخ الاحتياطي الكامل وإعادة الضبط
+                </h2>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  استعادة النسخ الكاملة أو تصفير البيانات مقتصرة على المشرف العام فقط لحماية المنصة وصلاحيات الوصول.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfirmState({
-                      open: true,
-                      title: 'تصفير تقدم الطالب',
-                      message: 'سيتم حذف نقاط الطالب ومحاولاته والشارات مع الإبقاء على المناهج والدروس كما هي.',
-                      onConfirm: async () => {
-                        await actions.resetProgressOnly();
-                        setConfirmState(null);
-                        showNotice('success', 'تم تصفير سجل الطالب بنجاح.');
-                      },
-                    })
-                  }
-                  className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  <RotateCcw className="h-4 w-4" />
-                  تصفير تقدم الطالب فقط
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setConfirmState({
-                      open: true,
-                      title: 'استعادة المحتوى التجريبي الافتراضي',
-                      message: 'سيتم استبدال المناهج الحالية بالمحتوى التجريبي الأولي لمادة التاريخ للصف الخامس.',
-                      onConfirm: async () => {
-                        await actions.resetToDemoCurriculum();
-                        setConfirmState(null);
-                        showNotice('success', 'تمت استعادة البيانات التجريبية الأولية.');
-                      },
-                    })
-                  }
-                  className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
-                >
-                  استعادة المحتوى التجريبي
-                </button>
-              </div>
-            </div>
+            )}
           </div>
         )}
 
@@ -1072,51 +1188,79 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({ state, actions }
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-5">
-              <h2 className="font-display text-lg font-bold text-slate-900">
-                قفل لوحة الإدارة (رمز المعلم الاختياري)
-              </h2>
-              <p className="text-sm text-slate-600">
-                عند تفعيل هذا الخيار، سيُطلب إدخال رمز المعلم عند التبديل من واجهة الطالب إلى لوحة الإدارة لحماية المناهج من التعديل غير المقصود.
-              </p>
-
-              <label className="flex items-center justify-between gap-3 cursor-pointer">
-                <span className="text-sm font-semibold text-slate-800">تفعيل رمز المعلم (PIN)</span>
-                <input
-                  type="checkbox"
-                  checked={state.settings.adminPinEnabled}
-                  onChange={(e) => actions.saveSettings({ adminPinEnabled: e.target.checked })}
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </label>
-
-              <label className="flex items-center justify-between gap-3 cursor-pointer pt-2 border-t border-slate-100">
-                <div>
-                  <span className="text-sm font-semibold text-slate-800">إظهار صفحة الترحيب عند فتح التطبيق</span>
-                  <p className="text-xs text-slate-500">تعرض صفحة الترحيب وحكاية أكاديمية رُقي وبوابة إعداد ملف الطالب أو دخول المعلم.</p>
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#102D4B] text-[#E8D9BB]">
+                  <ShieldCheck className="h-5 w-5" />
                 </div>
-                <input
-                  type="checkbox"
-                  checked={!state.settings.skipWelcomeGate}
-                  onChange={(e) => actions.saveSettings({ skipWelcomeGate: !e.target.checked })}
-                  className="h-5 w-5 accent-slate-900"
-                />
-              </label>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  رمز المعلم الحالي (4 أرقام)
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={8}
-                  value={state.settings.adminPinCode}
-                  onChange={(e) => actions.saveSettings({ adminPinCode: e.target.value })}
-                  className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-white px-3 text-base sm:text-sm tracking-widest tabular-nums"
-                />
+                <div>
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    حماية لوحة الإدارة والوصول المقيّد
+                  </h2>
+                  <p className="text-xs text-slate-500">مفعّل دائماً لحصر الدخول بالمصرّح لهم</p>
+                </div>
               </div>
+
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-sm text-slate-700">
+                <p>
+                  <span className="font-bold text-slate-900">حساب الجلسة الحالية: </span>
+                  {session.displayName}
+                </p>
+                <p>
+                  <span className="font-bold text-slate-900">مستوى الصلاحية: </span>
+                  {session.role === 'owner'
+                    ? 'المشرف العام (تحكم كامل وإدارة الرموز)'
+                    : 'مستخدم إداري برمز خاص (صلاحيات محددة)'}
+                </p>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  يُغلق دخول لوحة الإدارة تلقائياً فور العودة إلى واجهة الطالب أو الضغط على «قفل الإدارة»، ولا يُسمح بالدخول إلا برمز المشرف العام أو برمز مستخدم إداري نشط.
+                </p>
+              </div>
+
+              {session.role === 'owner' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSection('permissions')}
+                    className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#102D4B] px-4 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#193F66]"
+                  >
+                    <KeyRound className="h-4 w-4 text-[#E8D9BB]" />
+                    <span>إدارة المستخدمين الإداريين وإصدار الرموز</span>
+                  </button>
+
+                  <label className="flex items-center justify-between gap-3 cursor-pointer pt-3 border-t border-slate-100">
+                    <div>
+                      <span className="text-sm font-semibold text-slate-800">
+                        إظهار صفحة الترحيب عند فتح التطبيق
+                      </span>
+                      <p className="text-xs text-slate-500">
+                        تعرض صفحة الترحيب وحكاية أكاديمية رُقي وبوابة إعداد ملف الطالب أو دخول المعلم.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={!state.settings.skipWelcomeGate}
+                      onChange={(e) => actions.saveSettings({ skipWelcomeGate: !e.target.checked })}
+                      className="h-5 w-5 accent-slate-900"
+                    />
+                  </label>
+                </>
+              )}
             </div>
           </div>
+        )}
+
+        {/* OWNER-ONLY: ADMIN USERS & ACCESS CODES MANAGEMENT */}
+        {section === 'permissions' && session.role === 'owner' && state.settings.adminSecurity && (
+          <AdminAccessManager
+            security={state.settings.adminSecurity}
+            subjects={state.subjects}
+            grades={state.grades}
+            onSaveSecurity={(updatedSecurity) =>
+              actions.saveSettings({ adminSecurity: updatedSecurity })
+            }
+            onExportPreseed={actions.exportPreseedJson}
+            onNotify={showNotice}
+          />
         )}
       </div>
 

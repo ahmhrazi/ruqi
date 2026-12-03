@@ -605,3 +605,528 @@ describe('Phase 1 & 2: Core Engine, Storage & Curriculum Independence', () => {
   });
 });
 
+describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
+  it('claims Owner passcode once with salted hashing, verifies access, and blocks re-claiming', async () => {
+    const {
+      claimOwnerPasscode,
+      changeOwnerPasscode,
+      isOwnerConfigured,
+      verifyAdminAccessCode,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS } = await import('../core/storage');
+
+    expect(isOwnerConfigured(DEFAULT_APP_SETTINGS)).toBe(false);
+
+    // Reject short passcode (< 6 chars)
+    await expect(
+      claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+        ownerName: 'أبو مهدي',
+        passcode: '1234',
+        confirmPasscode: '1234',
+      })
+    ).rejects.toThrow();
+
+    const security = await claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+      ownerName: 'أبو مهدي',
+      passcode: 'Owner#2026',
+      confirmPasscode: 'Owner#2026',
+    });
+
+    // No plaintext stored
+    expect(security.ownerPasscodeHash).not.toContain('Owner#2026');
+    expect(security.ownerPasscodeSalt.length).toBeGreaterThanOrEqual(16);
+
+    const updatedSettings = await storage.saveSettingsPatch({
+      adminSecurity: security,
+    });
+    expect(isOwnerConfigured(updatedSettings)).toBe(true);
+
+    // Cannot re-claim once configured
+    await expect(
+      claimOwnerPasscode(updatedSettings, {
+        ownerName: 'مهاجم',
+        passcode: 'Hack#9999',
+        confirmPasscode: 'Hack#9999',
+      })
+    ).rejects.toThrow();
+
+    // Verify wrong code fails, valid Owner code succeeds
+    expect(await verifyAdminAccessCode(security, 'WrongCode1')).toBeNull();
+    const verified = await verifyAdminAccessCode(security, 'Owner#2026');
+    expect(verified?.session.role).toBe('owner');
+    expect(verified?.session.displayName).toBe('أبو مهدي');
+
+    // Change Owner passcode invalidates old code and activates new code
+    const rotated = await changeOwnerPasscode(security, {
+      currentPasscode: 'Owner#2026',
+      newPasscode: 'OwnerNew#99',
+      confirmPasscode: 'OwnerNew#99',
+    });
+    expect(await verifyAdminAccessCode(rotated, 'Owner#2026')).toBeNull();
+    expect((await verifyAdminAccessCode(rotated, 'OwnerNew#99'))?.session.role).toBe('owner');
+  });
+
+  it('issues scoped personal admin codes, tracks usage, and enforces suspension, expiry & RBAC', async () => {
+    const {
+      claimOwnerPasscode,
+      createAdminUserAccount,
+      hasAdminPermission,
+      regenerateAdminUserCode,
+      updateAdminUserAccount,
+      verifyAdminAccessCode,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS } = await import('../core/storage');
+
+    const ownerSecurity = await claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+      ownerName: 'المشرف العام',
+      passcode: 'MasterCode88',
+      confirmPasscode: 'MasterCode88',
+    });
+
+    // Owner cannot create a delegated user with the Owner passcode itself
+    await expect(
+      createAdminUserAccount(ownerSecurity, {
+        name: 'أ. خالد',
+        permissions: ['curriculum_manage'],
+        customCode: 'MasterCode88',
+      })
+    ).rejects.toThrow();
+
+    // Issue a personal code with curriculum_manage only
+    const created = await createAdminUserAccount(ownerSecurity, {
+      name: 'أ. سارة',
+      note: 'معلمة',
+      permissions: ['curriculum_manage'],
+      expiresInDays: 30,
+      now: 1764500000000,
+    });
+
+    expect(created.plainCode).toMatch(/^RQ-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+    expect(created.account.codeHash).not.toContain(created.plainCode);
+
+    // Verify delegated user login
+    const loginRes = await verifyAdminAccessCode(
+      created.updatedSecurity,
+      created.plainCode,
+      1764500060000
+    );
+    expect(loginRes).not.toBeNull();
+    expect(loginRes?.session.role).toBe('admin_user');
+    expect(loginRes?.session.displayName).toBe('أ. سارة');
+    expect(hasAdminPermission(loginRes!.session, 'curriculum_manage')).toBe(true);
+    expect(hasAdminPermission(loginRes!.session, 'curriculum_transfer')).toBe(false);
+    expect(hasAdminPermission(loginRes!.session, 'owner_only')).toBe(false);
+    expect(loginRes?.updatedSecurity.adminUsers[0].usageCount).toBe(1);
+
+    // Suspend user immediately blocks login
+    const suspendedSec = updateAdminUserAccount(
+      loginRes!.updatedSecurity,
+      created.account.id,
+      { status: 'suspended' }
+    );
+    expect(await verifyAdminAccessCode(suspendedSec, created.plainCode, 1764500120000)).toBeNull();
+
+    // Reactivate & verify expiry check (> 30 days later)
+    const reactivatedSec = updateAdminUserAccount(suspendedSec, created.account.id, {
+      status: 'active',
+    });
+    const afterExpiry = 1764500000000 + 31 * 24 * 60 * 60 * 1000;
+    expect(await verifyAdminAccessCode(reactivatedSec, created.plainCode, afterExpiry)).toBeNull();
+
+    // Regenerate code invalidates previous code and activates the new one
+    const rotated = await regenerateAdminUserCode(
+      reactivatedSec,
+      created.account.id,
+      undefined,
+      1764500180000
+    );
+    expect(
+      await verifyAdminAccessCode(rotated.updatedSecurity, created.plainCode, 1764500180000)
+    ).toBeNull();
+    const newLogin = await verifyAdminAccessCode(
+      rotated.updatedSecurity,
+      rotated.plainCode,
+      1764500190000
+    );
+    expect(newLogin?.session.role).toBe('admin_user');
+  });
+
+  it('exports per-teacher ruqi-seed bundle and locks fresh devices on first run without overwriting initialized DBs', async () => {
+    const {
+      claimOwnerPasscode,
+      createAdminUserAccount,
+      isOwnerConfigured,
+      verifyAdminAccessCode,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS, STORES } = await import('../core/storage');
+
+    // Seed demo curriculum and set Owner + 2 teachers on Owner's machine
+    await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
+    const ownerSec = await claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+      ownerName: 'المشرف الرئيسي',
+      passcode: 'OwnerSecret#2026',
+      confirmPasscode: 'OwnerSecret#2026',
+    });
+
+    const t1 = await createAdminUserAccount(ownerSec, {
+      name: 'معلم 1',
+      permissions: ['curriculum_manage'],
+    });
+    const t2 = await createAdminUserAccount(t1.updatedSecurity, {
+      name: 'معلم 2',
+      permissions: ['game_settings'],
+    });
+    await storage.saveSettingsPatch({ adminSecurity: t2.updatedSecurity });
+
+    // Export tailored preseed for Teacher 1 only
+    const preseed = await storage.exportPreseedBundle({ targetUserId: t1.account.id });
+    expect(storage.validatePreseedBundle(preseed)).toBe(true);
+    expect(preseed.issuedToName).toBe('معلم 1');
+    expect(preseed.adminSecurity.adminUsers).toHaveLength(1);
+    expect(preseed.adminSecurity.adminUsers[0].id).toBe(t1.account.id);
+
+    // Non-empty Owner DB must ignore seedFromPreseedIfEmpty
+    const skippedOnInitialized = await storage.seedFromPreseedIfEmpty(preseed);
+    expect(skippedOnInitialized).toBe(false);
+
+    // Wipe DB cleanly to simulate Teacher 1's fresh device
+    await storage.importCurriculum(
+      {
+        schemaVersion: 1,
+        exportedAt: Date.now(),
+        subjects: [],
+        grades: [],
+        units: [],
+        lessons: [],
+        questions: [],
+      },
+      'replace'
+    );
+    await storage.saveSettings({ ...DEFAULT_APP_SETTINGS, adminSecurity: undefined });
+
+    const seededOnFresh = await storage.seedFromPreseedIfEmpty(preseed);
+    expect(seededOnFresh).toBe(true);
+
+    const freshLoaded = await storage.loadAll();
+    expect(freshLoaded.subjects).toHaveLength(1);
+    expect(isOwnerConfigured(freshLoaded.settings)).toBe(true);
+
+    // Teacher 1 can log in with their personal code; Teacher 2's code is NOT present
+    const t1Auth = await verifyAdminAccessCode(freshLoaded.settings.adminSecurity, t1.plainCode);
+    expect(t1Auth?.session.role).toBe('admin_user');
+    expect(t1Auth?.session.displayName).toBe('معلم 1');
+
+    const t2Auth = await verifyAdminAccessCode(freshLoaded.settings.adminSecurity, t2.plainCode);
+    expect(t2Auth).toBeNull();
+    void STORES;
+  });
+
+  it('restricts delegated admin accounts to specific Subjects & Grades and exports filtered ruqi-seed bundles', async () => {
+    const {
+      claimOwnerPasscode,
+      createAdminUserAccount,
+      isGradeAllowedForSession,
+      isSubjectAllowedForSession,
+      verifyAdminAccessCode,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS } = await import('../core/storage');
+
+    const now = Date.now();
+    await storage.importCurriculum(
+      {
+        schemaVersion: 1,
+        exportedAt: now,
+        subjects: [
+          {
+            id: 'subj_quran',
+            name: 'القرآن الكريم',
+            description: 'تلاوة وتجويد',
+            accentColor: '#047857',
+            iconName: 'BookOpen',
+            order: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'subj_math',
+            name: 'الرياضيات',
+            description: 'حساب وهندسة',
+            accentColor: '#2563EB',
+            iconName: 'Calculator',
+            order: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        grades: [
+          {
+            id: 'g4_quran',
+            subjectId: 'subj_quran',
+            name: 'الصف الرابع',
+            description: '',
+            order: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'g5_quran',
+            subjectId: 'subj_quran',
+            name: 'الصف الخامس',
+            description: '',
+            order: 1,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'g6_quran',
+            subjectId: 'subj_quran',
+            name: 'الصف السادس',
+            description: '',
+            order: 2,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'g4_math',
+            subjectId: 'subj_math',
+            name: 'الصف الرابع رياضيات',
+            description: '',
+            order: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+        units: [
+          { id: 'u_q4', gradeId: 'g4_quran', title: 'وحدة 4', description: '', order: 0, createdAt: now, updatedAt: now },
+          { id: 'u_q5', gradeId: 'g5_quran', title: 'وحدة 5', description: '', order: 0, createdAt: now, updatedAt: now },
+          { id: 'u_q6', gradeId: 'g6_quran', title: 'وحدة 6', description: '', order: 0, createdAt: now, updatedAt: now },
+          { id: 'u_m4', gradeId: 'g4_math', title: 'وحدة رياضيات 4', description: '', order: 0, createdAt: now, updatedAt: now },
+        ],
+        lessons: [
+          { id: 'l_q4', unitId: 'u_q4', title: 'درس 4', summary: '', order: 0, estimatedMinutes: 5, learningCards: [], createdAt: now, updatedAt: now },
+          { id: 'l_q6', unitId: 'u_q6', title: 'درس 6', summary: '', order: 0, estimatedMinutes: 5, learningCards: [], createdAt: now, updatedAt: now },
+          { id: 'l_m4', unitId: 'u_m4', title: 'درس رياضيات 4', summary: '', order: 0, estimatedMinutes: 5, learningCards: [], createdAt: now, updatedAt: now },
+        ],
+        questions: [
+          {
+            id: 'q_q4',
+            lessonId: 'l_q4',
+            type: 'true_false',
+            prompt: 'سؤال صف رابع',
+            explanation: '',
+            difficulty: 'easy',
+            points: 10,
+            order: 0,
+            payload: { correctAnswer: true },
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'q_q6',
+            lessonId: 'l_q6',
+            type: 'true_false',
+            prompt: 'سؤال صف سادس',
+            explanation: '',
+            difficulty: 'easy',
+            points: 10,
+            order: 0,
+            payload: { correctAnswer: true },
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+      'replace'
+    );
+
+    const ownerSec = await claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+      ownerName: 'المشرف العام',
+      passcode: 'Owner#Master99',
+      confirmPasscode: 'Owner#Master99',
+    });
+
+    // Restricted account with empty subjects & grades must fail
+    await expect(
+      createAdminUserAccount(ownerSec, {
+        name: 'معلم بدون نطاق',
+        permissions: ['curriculum_manage'],
+        scopeMode: 'restricted',
+        allowedSubjectIds: [],
+        allowedGradeIds: [],
+      })
+    ).rejects.toThrow();
+
+    // Assign Teacher Ali ONLY to Quran Grades 4 & 5 (NOT Grade 6, NOT Math)
+    const ali = await createAdminUserAccount(ownerSec, {
+      name: 'المعلم علي',
+      permissions: ['curriculum_manage'],
+      scopeMode: 'restricted',
+      allowedSubjectIds: ['subj_quran'],
+      allowedGradeIds: ['g4_quran', 'g5_quran'],
+    });
+    await storage.saveSettingsPatch({ adminSecurity: ali.updatedSecurity });
+
+    const allBefore = await storage.loadAll();
+    const aliAuth = await verifyAdminAccessCode(ali.updatedSecurity, ali.plainCode);
+    expect(aliAuth?.session.role).toBe('admin_user');
+    if (aliAuth?.session.role === 'admin_user') {
+      expect(aliAuth.session.scopeMode).toBe('restricted');
+      expect(aliAuth.session.allowedGradeIds).toEqual(['g4_quran', 'g5_quran']);
+    }
+
+    expect(isSubjectAllowedForSession(aliAuth!.session, 'subj_quran', allBefore.grades)).toBe(true);
+    expect(isSubjectAllowedForSession(aliAuth!.session, 'subj_math', allBefore.grades)).toBe(false);
+    expect(isGradeAllowedForSession(aliAuth!.session, 'g4_quran', allBefore.grades)).toBe(true);
+    expect(isGradeAllowedForSession(aliAuth!.session, 'g5_quran', allBefore.grades)).toBe(true);
+    expect(isGradeAllowedForSession(aliAuth!.session, 'g6_quran', allBefore.grades)).toBe(false);
+    expect(isGradeAllowedForSession(aliAuth!.session, 'g4_math', allBefore.grades)).toBe(false);
+
+    // Export Teacher Ali's ruqi-seed.json: only Quran + Grades 4 & 5 should be included
+    const aliSeed = await storage.exportPreseedBundle({ targetUserId: ali.account.id });
+    expect(aliSeed.curriculum.subjects.map((s) => s.id)).toEqual(['subj_quran']);
+    expect(aliSeed.curriculum.grades.map((g) => g.id)).toEqual(['g4_quran', 'g5_quran']);
+    expect(aliSeed.curriculum.units.map((u) => u.id)).toEqual(['u_q4', 'u_q5']);
+    expect(aliSeed.curriculum.lessons.map((l) => l.id)).toEqual(['l_q4']);
+    expect(aliSeed.curriculum.questions.map((q) => q.id)).toEqual(['q_q4']);
+
+    // Simulate Teacher Ali's fresh device receiving only that bundle
+    await storage.importCurriculum(
+      { schemaVersion: 1, exportedAt: now, subjects: [], grades: [], units: [], lessons: [], questions: [] },
+      'replace'
+    );
+    await storage.saveSettings({ ...DEFAULT_APP_SETTINGS, adminSecurity: undefined });
+
+    expect(await storage.seedFromPreseedIfEmpty(aliSeed)).toBe(true);
+    const aliDeviceState = await storage.loadAll();
+    expect(aliDeviceState.subjects.map((s) => s.id)).toEqual(['subj_quran']);
+    expect(aliDeviceState.grades.map((g) => g.id)).toEqual(['g4_quran', 'g5_quran']);
+  });
+
+  it('enforces Ed25519 device-bound activation, strips private signing key from ruqi-seed, and rejects copied devices/tampered tokens', async () => {
+    const {
+      claimOwnerPasscode,
+      createAdminUserAccount,
+      issueDeviceActivationToken,
+      updateAdminUserAccount,
+      verifyAdminLoginAttempt,
+      verifyDeviceActivationToken,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS } = await import('../core/storage');
+
+    await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
+    const ownerSec = await claimOwnerPasscode(DEFAULT_APP_SETTINGS, {
+      ownerName: 'المشرف العام',
+      passcode: 'Owner#Ed25519',
+      confirmPasscode: 'Owner#Ed25519',
+    });
+    expect(ownerSec.signingPublicKeyHex).toMatch(/^[0-9a-f]{64}$/);
+    expect(ownerSec.signingPrivateKeyHex).toMatch(/^[0-9a-f]{64}$/);
+
+    const ali = await createAdminUserAccount(ownerSec, {
+      name: 'المعلم علي',
+      permissions: ['curriculum_manage'],
+      scopeMode: 'restricted',
+      allowedSubjectIds: ['subj_history_demo'],
+      allowedGradeIds: ['grade_5_history'],
+      deviceBound: true,
+    });
+    await storage.saveSettingsPatch({ adminSecurity: ali.updatedSecurity });
+
+    // Preseed export MUST contain public key and MUST NOT leak private signing key
+    const preseed = await storage.exportPreseedBundle({ targetUserId: ali.account.id });
+    expect(preseed.adminSecurity.signingPublicKeyHex).toBe(ownerSec.signingPublicKeyHex);
+    expect(preseed.adminSecurity.signingPrivateKeyHex).toBeUndefined();
+
+    // Device A (Teacher Ali's actual device)
+    const deviceA = 'RQ-DEV-AAAA-1111';
+    const deviceB = 'RQ-DEV-BBBB-2222';
+
+    // Personal code alone MUST be rejected on Device A before device activation
+    const beforeActivation = await verifyAdminLoginAttempt(
+      preseed.adminSecurity,
+      ali.plainCode,
+      { deviceId: deviceA, activatedTokens: [] }
+    );
+    expect(beforeActivation.ok).toBe(false);
+    if (!beforeActivation.ok) {
+      expect(beforeActivation.reason).toBe('device_activation_required');
+    }
+
+    // Owner generates signed activation token for Device A
+    const issued = issueDeviceActivationToken(ali.updatedSecurity, {
+      userId: ali.account.id,
+      deviceId: deviceA,
+    });
+    expect(issued.token.startsWith('RQACT.')).toBe(true);
+    expect(issued.updatedSecurity.adminUsers[0].lastActivatedDeviceId).toBe(deviceA);
+
+    // Device A activates using RQACT token
+    const tokenLoginA = await verifyAdminLoginAttempt(
+      preseed.adminSecurity,
+      issued.token,
+      { deviceId: deviceA, activatedTokens: [] }
+    );
+    expect(tokenLoginA.ok).toBe(true);
+    if (tokenLoginA.ok) {
+      expect(tokenLoginA.newlyActivatedToken).toBe(issued.token);
+      expect(tokenLoginA.session.role).toBe('admin_user');
+      expect(tokenLoginA.session.displayName).toBe('المعلم علي');
+    }
+
+    // Subsequent login on Device A with personal code now succeeds because token is stored on Device A
+    const codeLoginA = await verifyAdminLoginAttempt(
+      preseed.adminSecurity,
+      ali.plainCode,
+      { deviceId: deviceA, activatedTokens: [issued.token] }
+    );
+    expect(codeLoginA.ok).toBe(true);
+
+    // If Teacher Ali forwards the app + code + RQACT token to Teacher B (Device B), BOTH fail:
+    const codeLoginB = await verifyAdminLoginAttempt(
+      preseed.adminSecurity,
+      ali.plainCode,
+      { deviceId: deviceB, activatedTokens: [] }
+    );
+    expect(codeLoginB.ok).toBe(false);
+    if (!codeLoginB.ok) {
+      expect(codeLoginB.reason).toBe('device_activation_required');
+    }
+
+    const tokenLoginB = await verifyAdminLoginAttempt(
+      preseed.adminSecurity,
+      issued.token,
+      { deviceId: deviceB, activatedTokens: [issued.token] }
+    );
+    expect(tokenLoginB.ok).toBe(false);
+    if (!tokenLoginB.ok) {
+      expect(tokenLoginB.reason).toBe('device_mismatch');
+    }
+
+    // Tampered token (even 1 character modified) fails Ed25519 signature verification
+    const parts = issued.token.split('.');
+    const tamperedPayload = `${parts[1].slice(0, -1)}${parts[1].endsWith('A') ? 'B' : 'A'}`;
+    const tamperedToken = `${parts[0]}.${tamperedPayload}.${parts[2]}`;
+    const tamperedCheck = verifyDeviceActivationToken(
+      preseed.adminSecurity,
+      tamperedToken,
+      deviceA
+    );
+    expect(tamperedCheck.ok).toBe(false);
+    if (!tamperedCheck.ok) {
+      expect(tamperedCheck.reason).toBe('invalid_token');
+    }
+
+    // Suspended user also rejects even a valid device token
+    const suspendedSec = updateAdminUserAccount(preseed.adminSecurity, ali.account.id, {
+      status: 'suspended',
+    });
+    const suspendedTokenCheck = verifyDeviceActivationToken(suspendedSec, issued.token, deviceA);
+    expect(suspendedTokenCheck.ok).toBe(false);
+    if (!suspendedTokenCheck.ok) {
+      expect(suspendedTokenCheck.reason).toBe('suspended');
+    }
+  });
+});
+
+
+

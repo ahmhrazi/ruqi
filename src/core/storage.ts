@@ -11,6 +11,7 @@ import type {
   Lesson,
   LessonProgress,
   MistakeRecord,
+  PreseedBundle,
   Question,
   QuizAttempt,
   StudentProfile,
@@ -60,8 +61,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultQuestionTimeSeconds: 0,
   defaultQuizQuestionCount: 10,
   defaultDifficultyFilter: 'all',
-  adminPinEnabled: false,
-  adminPinCode: '1234',
+  adminPinEnabled: true,
+  adminPinCode: '',
 };
 
 export function createEntityId(prefix: string): string {
@@ -69,6 +70,21 @@ export function createEntityId(prefix: string): string {
     return `${prefix}_${crypto.randomUUID().slice(0, 8)}`;
   }
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const DEVICE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+export function generateDeviceId(): string {
+  const bytes = new Uint8Array(8);
+  if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const chars = Array.from(bytes, (b) => DEVICE_ALPHABET[b % DEVICE_ALPHABET.length]);
+  return `RQ-DEV-${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}`;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -263,7 +279,16 @@ export const storage = {
       getByKey<AppSettings>(STORES.SETTINGS, 'default'),
     ]);
 
-    const settings = settingsRecord ?? { ...DEFAULT_APP_SETTINGS };
+    const needsDeviceId = !settingsRecord?.deviceId;
+    const settings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...(settingsRecord ?? {}),
+      adminPinEnabled: true,
+      deviceId: settingsRecord?.deviceId || generateDeviceId(),
+    };
+    if (needsDeviceId) {
+      await putRecord(STORES.SETTINGS, settings);
+    }
     const profiles = allProfiles.length > 0 ? allProfiles : [{ ...DEFAULT_STUDENT_PROFILE }];
     const targetProfileId = explicitProfileId ?? settings.activeProfileId ?? 'default';
     const activeProfile =
@@ -792,11 +817,21 @@ export const storage = {
       throw new Error('ملف النسخة الاحتياطية غير صالح أو تالف.');
     }
 
+    const existingDeviceSettings = await getByKey<AppSettings>(STORES.SETTINGS, 'default');
     // Clear all stores safely only AFTER validation passes
     await clearStores(Object.values(STORES));
 
     const restoredProfile = bundle.student.profile ?? { ...DEFAULT_STUDENT_PROFILE };
-    const restoredSettings = bundle.student.settings ?? { ...DEFAULT_APP_SETTINGS };
+    const restoredSettings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...(bundle.student.settings ?? {}),
+      adminPinEnabled: true,
+      adminPinCode: '',
+      deviceId:
+        existingDeviceSettings?.deviceId ||
+        bundle.student.settings?.deviceId ||
+        generateDeviceId(),
+    };
 
     const profilesMap = new Map<string, StudentProfile>();
     if (Array.isArray(bundle.student.profiles)) {
@@ -893,5 +928,161 @@ export const storage = {
       mistakes: [],
       achievements: [],
     });
+  },
+
+  async exportPreseedBundle(options?: { targetUserId?: string }): Promise<PreseedBundle> {
+    const [curriculum, settingsRecord] = await Promise.all([
+      this.exportCurriculum(),
+      getByKey<AppSettings>(STORES.SETTINGS, 'default'),
+    ]);
+
+    const security = settingsRecord?.adminSecurity;
+    if (!security || !security.ownerPasscodeHash || !security.ownerPasscodeSalt) {
+      throw new Error('يجب تعيين رمز المشرف العام أولاً قبل تصدير حزمة التجهيز المسبق.');
+    }
+
+    const targetId = options?.targetUserId;
+    const filteredUsers = targetId
+      ? security.adminUsers.filter((u) => u.id === targetId)
+      : security.adminUsers;
+
+    if (targetId && filteredUsers.length === 0) {
+      throw new Error('المستخدم الإداري المحدد غير موجود.');
+    }
+
+    let scopedCurriculum = curriculum;
+    const targetUser = targetId ? filteredUsers[0] : undefined;
+    if (targetUser && targetUser.scopeMode === 'restricted') {
+      const explicitGrades = new Set(targetUser.allowedGradeIds ?? []);
+      const explicitSubjects = new Set(targetUser.allowedSubjectIds ?? []);
+
+      const allowedGradeIds = new Set<string>(
+        explicitGrades.size > 0
+          ? curriculum.grades.filter((g) => explicitGrades.has(g.id)).map((g) => g.id)
+          : curriculum.grades.filter((g) => explicitSubjects.has(g.subjectId)).map((g) => g.id)
+      );
+      const allowedSubjectIds = new Set<string>([
+        ...explicitSubjects,
+        ...curriculum.grades.filter((g) => allowedGradeIds.has(g.id)).map((g) => g.subjectId),
+      ]);
+
+      const scopedSubjects = curriculum.subjects.filter((s) => allowedSubjectIds.has(s.id));
+      const scopedGrades = curriculum.grades.filter((g) => allowedGradeIds.has(g.id));
+      const scopedUnits = curriculum.units.filter((u) => allowedGradeIds.has(u.gradeId));
+      const allowedUnitIds = new Set(scopedUnits.map((u) => u.id));
+      const scopedLessons = curriculum.lessons.filter((l) => allowedUnitIds.has(l.unitId));
+      const allowedLessonIds = new Set(scopedLessons.map((l) => l.id));
+      const scopedQuestions = curriculum.questions.filter((q) =>
+        allowedLessonIds.has(q.lessonId)
+      );
+
+      scopedCurriculum = {
+        ...curriculum,
+        subjects: scopedSubjects,
+        grades: scopedGrades,
+        units: scopedUnits,
+        lessons: scopedLessons,
+        questions: scopedQuestions,
+      };
+    }
+
+    const sanitizedUsers = filteredUsers.map((u) => ({
+      ...u,
+      lastActivatedDeviceId: undefined,
+      usageCount: 0,
+      lastUsedAt: undefined,
+    }));
+
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      kind: 'ruqi_preseed',
+      exportedAt: Date.now(),
+      issuedToName: targetId ? filteredUsers[0]?.name : undefined,
+      curriculum: scopedCurriculum,
+      adminSecurity: {
+        ownerName: security.ownerName,
+        ownerPasscodeSalt: security.ownerPasscodeSalt,
+        ownerPasscodeHash: security.ownerPasscodeHash,
+        ownerClaimedAt: security.ownerClaimedAt,
+        signingPublicKeyHex: security.signingPublicKeyHex,
+        // signingPrivateKeyHex is strictly kept on Owner's machine and NEVER exported in ruqi-seed.json
+        adminUsers: sanitizedUsers,
+      },
+      gameSettings: {
+        soundEnabled: settingsRecord?.soundEnabled ?? DEFAULT_APP_SETTINGS.soundEnabled,
+        soundPack: settingsRecord?.soundPack ?? DEFAULT_APP_SETTINGS.soundPack,
+        defaultQuestionTimeSeconds:
+          settingsRecord?.defaultQuestionTimeSeconds ??
+          DEFAULT_APP_SETTINGS.defaultQuestionTimeSeconds,
+        defaultQuizQuestionCount:
+          settingsRecord?.defaultQuizQuestionCount ?? DEFAULT_APP_SETTINGS.defaultQuizQuestionCount,
+        defaultDifficultyFilter:
+          settingsRecord?.defaultDifficultyFilter ?? DEFAULT_APP_SETTINGS.defaultDifficultyFilter,
+        skipWelcomeGate: settingsRecord?.skipWelcomeGate ?? false,
+      },
+    };
+  },
+
+  validatePreseedBundle(raw: unknown): raw is PreseedBundle {
+    if (!raw || typeof raw !== 'object') return false;
+    const data = raw as Record<string, unknown>;
+    if (data.kind !== 'ruqi_preseed') return false;
+    if (!this.validateCurriculumSnapshot(data.curriculum)) return false;
+    if (!data.adminSecurity || typeof data.adminSecurity !== 'object') return false;
+    const sec = data.adminSecurity as Record<string, unknown>;
+    return (
+      typeof sec.ownerPasscodeHash === 'string' &&
+      sec.ownerPasscodeHash.length > 0 &&
+      typeof sec.ownerPasscodeSalt === 'string' &&
+      sec.ownerPasscodeSalt.length > 0 &&
+      Array.isArray(sec.adminUsers)
+    );
+  },
+
+  async seedFromPreseedIfEmpty(preseed: PreseedBundle): Promise<boolean> {
+    if (!this.validatePreseedBundle(preseed)) {
+      return false;
+    }
+    const [existingSubjects, existingSettings] = await Promise.all([
+      getAllFromStore<Subject>(STORES.SUBJECTS),
+      getByKey<AppSettings>(STORES.SETTINGS, 'default'),
+    ]);
+
+    const alreadyHasCurriculum = existingSubjects.length > 0;
+    const alreadyHasOwner = Boolean(
+      existingSettings?.adminSecurity?.ownerPasscodeHash &&
+        existingSettings?.adminSecurity?.ownerPasscodeSalt
+    );
+
+    if (alreadyHasCurriculum || alreadyHasOwner) {
+      return false;
+    }
+
+    await this.importCurriculum(preseed.curriculum, 'replace');
+
+    const existingProfile = await getByKey<StudentProfile>(STORES.PROFILE, 'default');
+    if (!existingProfile) {
+      await putRecord(STORES.PROFILE, {
+        ...DEFAULT_STUDENT_PROFILE,
+        activeSubjectId: preseed.curriculum.subjects[0]?.id,
+        activeGradeId: preseed.curriculum.grades[0]?.id,
+      });
+    }
+
+    const nextSettings: AppSettings = {
+      ...DEFAULT_APP_SETTINGS,
+      ...(existingSettings ?? {}),
+      ...(preseed.gameSettings ?? {}),
+      id: 'default',
+      adminPinEnabled: true,
+      adminPinCode: '',
+      deviceId: existingSettings?.deviceId || generateDeviceId(),
+      adminSecurity: {
+        ...preseed.adminSecurity,
+        signingPrivateKeyHex: undefined,
+      },
+    };
+    await putRecord(STORES.SETTINGS, nextSettings);
+    return true;
   },
 };

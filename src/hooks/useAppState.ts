@@ -8,6 +8,7 @@ import {
   calculateLessonMastery,
   processCompletedQuizSession,
 } from '../core/engine';
+import { resolvePublicAsset } from '../core/media';
 import {
   createEntityId,
   DEFAULT_APP_SETTINGS,
@@ -66,6 +67,20 @@ export function useAppState() {
     let active = true;
     (async () => {
       try {
+        try {
+          const seedRes = await fetch(resolvePublicAsset('/ruqi-seed.json'), {
+            cache: 'no-store',
+          });
+          if (seedRes.ok) {
+            const rawText = await seedRes.text();
+            const parsed = JSON.parse(rawText);
+            if (storage.validatePreseedBundle(parsed)) {
+              await storage.seedFromPreseedIfEmpty(parsed);
+            }
+          }
+        } catch {
+          // Optional ruqi-seed.json not present or invalid; fall back silently to demo seed
+        }
         await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
         const loaded = await storage.loadAll();
         if (active) {
@@ -365,6 +380,10 @@ export function useAppState() {
     await storage.importFullBackup(bundle);
     await refresh();
   }, [refresh]);
+  const exportPreseedJson = useCallback(
+    (targetUserId?: string) => storage.exportPreseedBundle({ targetUserId }),
+    []
+  );
 
   const resetToDemoCurriculum = useCallback(async () => {
     await storage.importCurriculum(INITIAL_DEMO_CURRICULUM, 'replace');
@@ -411,6 +430,7 @@ export function useAppState() {
     importCurriculumJson,
     exportFullBackupJson,
     importFullBackupJson,
+    exportPreseedJson,
     resetToDemoCurriculum,
     resetProgressOnly,
   };
