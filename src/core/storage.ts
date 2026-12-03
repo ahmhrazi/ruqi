@@ -4,6 +4,7 @@
  */
 
 import type {
+  AdminSecurityConfig,
   AppSettings,
   BackupBundle,
   CurriculumSnapshot,
@@ -64,6 +65,26 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   adminPinEnabled: true,
   adminPinCode: '',
 };
+
+export const PRESET_LOCK_VERSION = 1;
+
+// Pre-hashed salted PBKDF2-SHA256 Owner lock (never stores plaintext passcode)
+export const PRESET_OWNER_SECURITY: AdminSecurityConfig = {
+  ownerName: 'المشرف العام',
+  ownerPasscodeSalt: '2fd41b0ab1b841e82105ecebb1742629',
+  ownerPasscodeHash:
+    'pbkdf2:92d5a695b082cbb14aee9f216e9a37c226820d7eaf84b2773a3906d21e28c2c8',
+  ownerClaimedAt: 1764796900000,
+  presetLockVersion: PRESET_LOCK_VERSION,
+  adminUsers: [],
+};
+
+function createPresetOwnerSecurity(): AdminSecurityConfig {
+  return {
+    ...PRESET_OWNER_SECURITY,
+    adminUsers: [],
+  };
+}
 
 export function createEntityId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -280,13 +301,30 @@ export const storage = {
     ]);
 
     const needsDeviceId = !settingsRecord?.deviceId;
+    const needsPresetOwnerMigration = Boolean(
+      !settingsRecord?.adminSecurity?.ownerPasscodeHash ||
+        !settingsRecord?.adminSecurity?.ownerPasscodeSalt ||
+        (settingsRecord?.adminSecurity?.presetLockVersion ?? 0) < PRESET_LOCK_VERSION
+    );
+    const resolvedSecurity: AdminSecurityConfig = needsPresetOwnerMigration
+      ? {
+          ...(settingsRecord?.adminSecurity ?? {}),
+          ...createPresetOwnerSecurity(),
+          signingPublicKeyHex: settingsRecord?.adminSecurity?.signingPublicKeyHex,
+          signingPrivateKeyHex: settingsRecord?.adminSecurity?.signingPrivateKeyHex,
+          adminUsers: settingsRecord?.adminSecurity?.adminUsers ?? [],
+        }
+      : settingsRecord!.adminSecurity!;
+
     const settings: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
       ...(settingsRecord ?? {}),
       adminPinEnabled: true,
+      adminPinCode: '',
       deviceId: settingsRecord?.deviceId || generateDeviceId(),
+      adminSecurity: resolvedSecurity,
     };
-    if (needsDeviceId) {
+    if (needsDeviceId || needsPresetOwnerMigration) {
       await putRecord(STORES.SETTINGS, settings);
     }
     const profiles = allProfiles.length > 0 ? allProfiles : [{ ...DEFAULT_STUDENT_PROFILE }];
@@ -352,7 +390,29 @@ export const storage = {
     }
     const existingSettings = await getByKey<AppSettings>(STORES.SETTINGS, 'default');
     if (!existingSettings) {
-      await putRecord(STORES.SETTINGS, { ...DEFAULT_APP_SETTINGS });
+      await putRecord(STORES.SETTINGS, {
+        ...DEFAULT_APP_SETTINGS,
+        deviceId: generateDeviceId(),
+        adminSecurity: createPresetOwnerSecurity(),
+      });
+    } else if (
+      !existingSettings.adminSecurity?.ownerPasscodeHash ||
+      !existingSettings.adminSecurity?.ownerPasscodeSalt ||
+      (existingSettings.adminSecurity?.presetLockVersion ?? 0) < PRESET_LOCK_VERSION
+    ) {
+      await putRecord(STORES.SETTINGS, {
+        ...existingSettings,
+        adminPinEnabled: true,
+        adminPinCode: '',
+        deviceId: existingSettings.deviceId || generateDeviceId(),
+        adminSecurity: {
+          ...(existingSettings.adminSecurity ?? {}),
+          ...createPresetOwnerSecurity(),
+          signingPublicKeyHex: existingSettings.adminSecurity?.signingPublicKeyHex,
+          signingPrivateKeyHex: existingSettings.adminSecurity?.signingPrivateKeyHex,
+          adminUsers: existingSettings.adminSecurity?.adminUsers ?? [],
+        },
+      });
     }
     return true;
   },
@@ -1004,6 +1064,7 @@ export const storage = {
         ownerPasscodeSalt: security.ownerPasscodeSalt,
         ownerPasscodeHash: security.ownerPasscodeHash,
         ownerClaimedAt: security.ownerClaimedAt,
+        presetLockVersion: security.presetLockVersion ?? PRESET_LOCK_VERSION,
         signingPublicKeyHex: security.signingPublicKeyHex,
         // signingPrivateKeyHex is strictly kept on Owner's machine and NEVER exported in ruqi-seed.json
         adminUsers: sanitizedUsers,

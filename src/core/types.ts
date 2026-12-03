@@ -259,6 +259,7 @@ export interface AdminSecurityConfig {
   ownerPasscodeSalt: string;
   ownerPasscodeHash: string;
   ownerClaimedAt?: number;
+  presetLockVersion?: number;
   signingPublicKeyHex?: string;
   signingPrivateKeyHex?: string;
   adminUsers: AdminUserAccount[];

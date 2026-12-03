@@ -23,6 +23,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import {
+  ensureOwnerSigningKeys,
   hasAdminPermission,
   isGradeAllowedForSession,
   isSubjectAllowedForSession,
@@ -113,6 +114,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setSection(availableTabs[0].id);
     }
   }, [availableTabs, section]);
+
+  useEffect(() => {
+    if (session.role !== 'owner') return;
+    const sec = state.settings.adminSecurity;
+    if (sec && (!sec.signingPublicKeyHex || !sec.signingPrivateKeyHex)) {
+      const upgraded = ensureOwnerSigningKeys(sec);
+      void actions.saveSettings({ adminSecurity: upgraded });
+    }
+  }, [actions, session.role, state.settings.adminSecurity]);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>(state.subjects[0]?.id ?? '');
   const [selectedGradeId, setSelectedGradeId] = useState<string>(state.grades[0]?.id ?? '');
   const [selectedUnitId, setSelectedUnitId] = useState<string>(state.units[0]?.id ?? '');

@@ -4,13 +4,12 @@
  */
 
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Eye, EyeOff, KeyRound, Lock, ShieldCheck, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, KeyRound, Lock, Smartphone, X } from 'lucide-react';
 import {
-  ALL_ADMIN_PERMISSIONS,
-  claimOwnerPasscode,
   isOwnerConfigured,
   verifyAdminLoginAttempt,
 } from '../../core/adminAuth';
+import { PRESET_OWNER_SECURITY } from '../../core/storage';
 import type { AdminSecurityConfig, AdminSession, AppSettings } from '../../core/types';
 
 interface PinModalProps {
@@ -36,18 +35,14 @@ export const PinModal: React.FC<PinModalProps> = ({
   onSuccess,
   onCancel,
 }) => {
-  const ownerReady = isOwnerConfigured(settings);
+  const activeSecurity = isOwnerConfigured(settings)
+    ? settings.adminSecurity!
+    : PRESET_OWNER_SECURITY;
 
   // Unlock mode state
   const [accessCode, setAccessCode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [copiedDeviceId, setCopiedDeviceId] = useState(false);
-
-  // First-run owner claim mode state
-  const [ownerName, setOwnerName] = useState('المشرف العام');
-  const [newPasscode, setNewPasscode] = useState('');
-  const [confirmPasscode, setConfirmPasscode] = useState('');
-  const [showClaimCodes, setShowClaimCodes] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,9 +55,6 @@ export const PinModal: React.FC<PinModalProps> = ({
       setAccessCode('');
       setShowCode(false);
       setCopiedDeviceId(false);
-      setNewPasscode('');
-      setConfirmPasscode('');
-      setShowClaimCodes(false);
       setError(null);
       setBusy(false);
     }
@@ -91,8 +83,6 @@ export const PinModal: React.FC<PinModalProps> = ({
   const handleClose = () => {
     if (busy) return;
     setAccessCode('');
-    setNewPasscode('');
-    setConfirmPasscode('');
     setError(null);
     onCancel();
   };
@@ -105,33 +95,6 @@ export const PinModal: React.FC<PinModalProps> = ({
       window.setTimeout(() => setCopiedDeviceId(false), 2500);
     } catch {
       setError('تعذر النسخ التلقائي؛ يمكنك تحديد رقم الجهاز ونسخه يدوياً.');
-    }
-  };
-
-  const handleClaimOwner = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const security = await claimOwnerPasscode(settings, {
-        ownerName,
-        passcode: newPasscode,
-        confirmPasscode,
-      });
-      await onSaveSecurity(security);
-      setNewPasscode('');
-      setConfirmPasscode('');
-      onSuccess({
-        role: 'owner',
-        displayName: security.ownerName,
-        permissions: [...ALL_ADMIN_PERMISSIONS],
-        authenticatedAt: Date.now(),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر حفظ رمز المشرف العام.');
-    } finally {
-      setBusy(false);
     }
   };
 
@@ -150,7 +113,7 @@ export const PinModal: React.FC<PinModalProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const result = await verifyAdminLoginAttempt(settings.adminSecurity, accessCode, {
+      const result = await verifyAdminLoginAttempt(activeSecurity, accessCode, {
         deviceId: settings.deviceId,
         activatedTokens: settings.activatedDeviceTokens,
       });
@@ -186,130 +149,6 @@ export const PinModal: React.FC<PinModalProps> = ({
       setBusy(false);
     }
   };
-
-  if (!ownerReady) {
-    return (
-      <div
-        className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
-        role="dialog"
-        aria-modal="true"
-      >
-        <form
-          onSubmit={handleClaimOwner}
-          className="w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xl space-y-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#102D4B] text-[#E8D9BB]">
-                <ShieldCheck className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="font-display text-lg font-bold text-[#102D4B]">
-                  تعيين المشرف العام لأول مرة
-                </h3>
-                <p className="text-xs text-slate-500">حماية لوحة الإدارة وإدارة الصلاحيات</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={handleClose}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100"
-              aria-label="إغلاق"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-
-          <p className="text-sm leading-relaxed text-slate-600">
-            لوحة الإدارة مقفلة لحماية المناهج والإعدادات. أنشئ رمز الدخول الرئيسي الخاص بك بصفتك المشرف العام؛ وبعد الدخول يمكنك إنشاء رموز خاصة محدودة الصلاحية لأي مستخدم إداري آخر.
-          </p>
-
-          <div className="space-y-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                اسم المشرف العام
-              </label>
-              <input
-                type="text"
-                value={ownerName}
-                onChange={(e) => setOwnerName(e.target.value)}
-                placeholder="مثال: أ. أبو مهدي"
-                className="min-h-[44px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-base sm:text-sm text-[#102D4B] focus:border-[#3287B8] focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                رمز المشرف العام الرئيسي (6 أحرف أو أرقام على الأقل)
-              </label>
-              <div className="relative">
-                <input
-                  type={showClaimCodes ? 'text' : 'password'}
-                  dir="ltr"
-                  autoFocus
-                  required
-                  minLength={6}
-                  value={newPasscode}
-                  onChange={(e) => {
-                    setNewPasscode(e.target.value);
-                    setError(null);
-                  }}
-                  placeholder="••••••••"
-                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 pl-11 pr-3.5 text-center font-mono text-base tracking-widest text-[#102D4B] focus:border-[#3287B8] focus:bg-white focus:outline-none tabular-nums"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowClaimCodes((v) => !v)}
-                  className="absolute left-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70"
-                  aria-label={showClaimCodes ? 'إخفاء الرمز' : 'إظهار الرمز'}
-                >
-                  {showClaimCodes ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                تأكيد رمز المشرف العام
-              </label>
-              <input
-                type={showClaimCodes ? 'text' : 'password'}
-                dir="ltr"
-                required
-                minLength={6}
-                value={confirmPasscode}
-                onChange={(e) => {
-                  setConfirmPasscode(e.target.value);
-                  setError(null);
-                }}
-                placeholder="••••••••"
-                className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-center font-mono text-base tracking-widest text-[#102D4B] focus:border-[#3287B8] focus:bg-white focus:outline-none tabular-nums"
-              />
-            </div>
-          </div>
-
-          {error && <p className="text-xs font-semibold text-rose-600">{error}</p>}
-
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={handleClose}
-              className="min-h-[44px] rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-            >
-              إلغاء
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="min-h-[44px] rounded-xl bg-[#102D4B] px-5 py-2 text-sm font-bold text-white hover:bg-[#193F66] disabled:opacity-60"
-            >
-              {busy ? 'جاري الحفظ...' : 'حفظ الرمز والدخول'}
-            </button>
-          </div>
-        </form>
-      </div>
-    );
-  }
 
   return (
     <div

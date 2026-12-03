@@ -1126,6 +1126,106 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
       expect(suspendedTokenCheck.reason).toBe('suspended');
     }
   });
+
+  it('auto-configures the preset salted PBKDF2 Owner lock on fresh and existing DBs without storing plaintext', async () => {
+    const {
+      createAdminUserAccount,
+      isOwnerConfigured,
+      verifyAdminAccessCode,
+      verifyPasscodeHash,
+    } = await import('../core/adminAuth');
+    const { DEFAULT_APP_SETTINGS, PRESET_OWNER_SECURITY } = await import('../core/storage');
+
+    // Simulate a truly fresh device (empty curriculum + empty settings)
+    await storage.importCurriculum(
+      { schemaVersion: 1, exportedAt: Date.now(), subjects: [], grades: [], units: [], lessons: [], questions: [] },
+      'replace'
+    );
+    await storage.saveSettings({ ...DEFAULT_APP_SETTINGS, adminSecurity: undefined });
+
+    // Fresh DB seeded via seedIfEmpty gets PRESET_OWNER_SECURITY automatically
+    expect(await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM)).toBe(true);
+    const loadedFresh = await storage.loadAll();
+    expect(isOwnerConfigured(loadedFresh.settings)).toBe(true);
+    expect(loadedFresh.settings.adminSecurity?.ownerPasscodeHash).toBe(
+      PRESET_OWNER_SECURITY.ownerPasscodeHash
+    );
+    expect(loadedFresh.settings.adminSecurity?.ownerPasscodeHash.startsWith('pbkdf2:')).toBe(true);
+    expect(loadedFresh.settings.adminSecurity?.adminUsers).toEqual([]);
+
+    // Wrong passcode must be rejected
+    expect(await verifyAdminAccessCode(loadedFresh.settings.adminSecurity, 'WrongPass#99')).toBeNull();
+    expect(
+      await verifyPasscodeHash(
+        'AnotherWrongPass',
+        PRESET_OWNER_SECURITY.ownerPasscodeSalt,
+        PRESET_OWNER_SECURITY.ownerPasscodeHash
+      )
+    ).toBe(false);
+
+    // Existing DB lacking adminSecurity is backfilled automatically on loadAll()
+    await storage.saveSettings({ ...DEFAULT_APP_SETTINGS, adminSecurity: undefined });
+    const loadedExisting = await storage.loadAll();
+    expect(isOwnerConfigured(loadedExisting.settings)).toBe(true);
+    expect(loadedExisting.settings.adminSecurity?.ownerPasscodeHash).toBe(
+      PRESET_OWNER_SECURITY.ownerPasscodeHash
+    );
+
+    // Creating a delegated user on preset Owner security auto-initializes Ed25519 signing keys
+    const created = await createAdminUserAccount(loadedExisting.settings.adminSecurity!, {
+      name: 'أ. فيصل',
+      permissions: ['curriculum_manage'],
+    });
+    expect(created.updatedSecurity.signingPublicKeyHex).toMatch(/^[0-9a-f]{64}$/);
+    expect(created.updatedSecurity.signingPrivateKeyHex).toMatch(/^[0-9a-f]{64}$/);
+
+    // Legacy browser IndexedDB with an older Owner hash (lacking presetLockVersion) migrates
+    // automatically to PRESET_OWNER_SECURITY while keeping existing delegated teachers & signing keys
+    const legacySecurity = {
+      ...created.updatedSecurity,
+      ownerPasscodeSalt: 'legacy_salt_123456',
+      ownerPasscodeHash: 'pbkdf2:legacy_hash_value',
+      presetLockVersion: undefined,
+    };
+    await storage.saveSettings({
+      ...DEFAULT_APP_SETTINGS,
+      adminSecurity: legacySecurity,
+    });
+    const migrated = await storage.loadAll();
+    expect(migrated.settings.adminSecurity?.presetLockVersion).toBe(1);
+    expect(migrated.settings.adminSecurity?.ownerPasscodeHash).toBe(
+      PRESET_OWNER_SECURITY.ownerPasscodeHash
+    );
+    expect(migrated.settings.adminSecurity?.adminUsers.map((u) => u.id)).toEqual([created.account.id]);
+    expect(migrated.settings.adminSecurity?.signingPublicKeyHex).toBe(
+      created.updatedSecurity.signingPublicKeyHex
+    );
+
+    // Eastern Arabic numerals normalize to ASCII digits cleanly
+    const { normalizeAccessCode, changeOwnerPasscode } = await import('../core/adminAuth');
+    expect(normalizeAccessCode('  ١٢٣٤٥٦a ')).toBe('123456a');
+
+    // Intentional Owner passcode change after migration is preserved across future loadAll() calls
+    const customSec = await changeOwnerPasscode(
+      {
+        ...migrated.settings.adminSecurity!,
+        ownerPasscodeSalt: 'old_salt_abcdef12',
+        ownerPasscodeHash: await (await import('../core/adminAuth')).derivePasscodeHash(
+          'TempOwner1',
+          'old_salt_abcdef12'
+        ),
+      },
+      {
+        currentPasscode: 'TempOwner1',
+        newPasscode: 'RotatedOwner99',
+        confirmPasscode: 'RotatedOwner99',
+      }
+    );
+    await storage.saveSettingsPatch({ adminSecurity: customSec });
+    const afterCustomReload = await storage.loadAll();
+    expect(afterCustomReload.settings.adminSecurity?.presetLockVersion).toBe(1);
+    expect((await verifyAdminAccessCode(afterCustomReload.settings.adminSecurity, 'RotatedOwner99'))?.session.role).toBe('owner');
+  });
 });
 
 
