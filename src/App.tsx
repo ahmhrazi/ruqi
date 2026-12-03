@@ -12,7 +12,11 @@ import { OfflineIndicator, PWAInstallButton } from './components/common/PWAInsta
 import { PinModal } from './components/common/PinModal';
 import { RuqiLogo } from './components/common/RuqiLogo';
 import { StudentTab, StudentWorkspace } from './components/student/StudentWorkspace';
-import { hasAdminPermission, isGradeAllowedForSession } from './core/adminAuth';
+import {
+  changeOwnAdminUserCode,
+  hasAdminPermission,
+  isGradeAllowedForSession,
+} from './core/adminAuth';
 import type { AdminPermission, AdminSecurityConfig, AdminSession, AppSettings } from './core/types';
 import { useAppState } from './hooks/useAppState';
 
@@ -504,6 +508,23 @@ export default function App() {
               exportPreseedJson: async (targetUserId?: string) => {
                 requireAdminPermission('owner_only');
                 return exportPreseedJson(targetUserId);
+              },
+              changeOwnAccessCode: async (params: { newCode: string; confirmCode: string }) => {
+                if (adminSession?.role !== 'admin_user') {
+                  throw new Error('هذا الإجراء مخصص لحسابات المستخدمين الإداريين.');
+                }
+                const security = state.settings.adminSecurity;
+                if (!security) {
+                  throw new Error('إعدادات الأمان غير متوفرة.');
+                }
+                const res = await changeOwnAdminUserCode(security, {
+                  userId: adminSession.userId,
+                  newCode: params.newCode,
+                  confirmCode: params.confirmCode,
+                  fallbackSession: adminSession,
+                  fallbackDeviceId: state.settings.deviceId,
+                });
+                await saveSettings({ adminSecurity: res.updatedSecurity });
               },
               resetToDemoCurriculum: async () => {
                 requireAdminPermission('owner_only');

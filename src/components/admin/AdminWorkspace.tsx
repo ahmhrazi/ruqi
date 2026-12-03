@@ -11,6 +11,8 @@ import {
   Database,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   FolderTree,
   KeyRound,
   Lock,
@@ -75,12 +77,13 @@ interface AdminWorkspaceProps {
     exportFullBackupJson: () => Promise<BackupBundle>;
     importFullBackupJson: (bundle: BackupBundle) => Promise<void>;
     exportPreseedJson: (targetUserId?: string) => Promise<PreseedBundle>;
+    changeOwnAccessCode: (params: { newCode: string; confirmCode: string }) => Promise<void>;
     resetToDemoCurriculum: () => Promise<void>;
     resetProgressOnly: () => Promise<void>;
   };
 }
 
-type AdminSection = 'curriculum' | 'backup' | 'settings' | 'permissions';
+type AdminSection = 'curriculum' | 'backup' | 'settings' | 'permissions' | 'my_code';
 
 export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   state,
@@ -98,6 +101,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
     if (hasAdminPermission(session, 'game_settings') || session.role === 'owner') {
       tabs.push({ id: 'settings', label: 'إعدادات اللعب والأمان', icon: Settings });
+    }
+    if (session.role === 'admin_user') {
+      tabs.push({ id: 'my_code', label: 'تغيير رمز الدخول', icon: KeyRound });
     }
     if (session.role === 'owner') {
       tabs.push({ id: 'permissions', label: 'المشرفون والرموز', icon: KeyRound });
@@ -154,6 +160,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [statusNotice, setStatusNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(
     null
   );
+
+  // Self-service custom access code change state for delegated admin users
+  const [newOwnCode, setNewOwnCode] = useState('');
+  const [confirmOwnCode, setConfirmOwnCode] = useState('');
+  const [showOwnCodes, setShowOwnCodes] = useState(false);
+  const [savingOwnCode, setSavingOwnCode] = useState(false);
 
   const curriculumFileRef = useRef<HTMLInputElement>(null);
   const backupFileRef = useRef<HTMLInputElement>(null);
@@ -1256,6 +1268,117 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </>
               )}
             </div>
+          </div>
+        )}
+
+        {/* DELEGATED ADMIN USER: SELF-SERVICE ACCESS CODE CHANGE */}
+        {section === 'my_code' && session.role === 'admin_user' && (
+          <div className="max-w-xl">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (savingOwnCode) return;
+                setSavingOwnCode(true);
+                try {
+                  await actions.changeOwnAccessCode({
+                    newCode: newOwnCode,
+                    confirmCode: confirmOwnCode,
+                  });
+                  setNewOwnCode('');
+                  setConfirmOwnCode('');
+                  showNotice(
+                    'success',
+                    'تم حفظ رمز الدخول الجديد بنجاح. يمكنك استخدامه من الآن في جميع مرات الدخول على هذا الجهاز.'
+                  );
+                } catch (err) {
+                  showNotice(
+                    'error',
+                    err instanceof Error ? err.message : 'تعذر تحديث رمز الدخول.'
+                  );
+                } finally {
+                  setSavingOwnCode(false);
+                }
+              }}
+              className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#102D4B] text-[#E8D9BB]">
+                  <KeyRound className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    تغيير رمز الدخول الخاص بك
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    اختر رمزاً خاصاً يسهل عليك تذكره للدخول إلى حسابك ({session.displayName})
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 bg-[#F6F5F0] p-3.5 text-xs leading-relaxed text-[#102D4B]/85 space-y-1">
+                <p>
+                  • بعد الحفظ، يمكنك الدخول مباشرة برمزك الجديد على هذا الجهاز دون التأثير على تفعيل الجهاز أو صلاحياتك وموادك.
+                </p>
+                <p>
+                  • يجب أن يتكون الرمز من 6 أحرف أو أرقام على الأقل، وألا يطابق رمزاً لمستخدم آخر.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    الرمز الجديد (6 أحرف أو أرقام على الأقل)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showOwnCodes ? 'text' : 'password'}
+                      dir="ltr"
+                      required
+                      minLength={6}
+                      value={newOwnCode}
+                      onChange={(e) => setNewOwnCode(e.target.value)}
+                      placeholder="••••••"
+                      className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 pl-11 pr-3.5 text-center font-mono text-base tracking-widest text-[#102D4B] focus:border-[#3287B8] focus:bg-white focus:outline-none tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowOwnCodes((v) => !v)}
+                      className="absolute left-1.5 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70"
+                      aria-label={showOwnCodes ? 'إخفاء الرمز' : 'إظهار الرمز'}
+                    >
+                      {showOwnCodes ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    تأكيد الرمز الجديد
+                  </label>
+                  <input
+                    type={showOwnCodes ? 'text' : 'password'}
+                    dir="ltr"
+                    required
+                    minLength={6}
+                    value={confirmOwnCode}
+                    onChange={(e) => setConfirmOwnCode(e.target.value)}
+                    placeholder="••••••"
+                    className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-center font-mono text-base tracking-widest text-[#102D4B] focus:border-[#3287B8] focus:bg-white focus:outline-none tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={savingOwnCode}
+                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#102D4B] px-5 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-[#193F66] disabled:opacity-60"
+                >
+                  <KeyRound className="h-4 w-4 text-[#E8D9BB]" />
+                  <span>{savingOwnCode ? 'جاري الحفظ...' : 'حفظ رمز الدخول الجديد'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         )}
 

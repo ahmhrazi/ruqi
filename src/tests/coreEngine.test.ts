@@ -1310,6 +1310,48 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
     if (!forwardedTokenC.ok) {
       expect(forwardedTokenC.reason).toBe('device_mismatch');
     }
+
+    // 4. Delegated teacher changes their own code after login on Device B
+    const { changeOwnAdminUserCode } = await import('../core/adminAuth');
+
+    // Cannot pick Owner passcode
+    await expect(
+      changeOwnAdminUserCode(activationRes.updatedSecurity, {
+        userId: teacher.account.id,
+        newCode: 'OwnerCrossDev#1',
+        confirmCode: 'OwnerCrossDev#1',
+      })
+    ).rejects.toThrow();
+
+    // Pick a custom code of their own choice
+    const ownChanged = await changeOwnAdminUserCode(activationRes.updatedSecurity, {
+      userId: teacher.account.id,
+      newCode: 'RaqiTeacher#99',
+      confirmCode: 'RaqiTeacher#99',
+    });
+
+    // Old code no longer works on Device B; new custom code works cleanly on Device B
+    const oldCodeAttempt = await verifyAdminLoginAttempt(ownChanged.updatedSecurity, teacher.plainCode, {
+      deviceId: deviceB,
+      activatedTokens: [issued.token],
+    });
+    expect(oldCodeAttempt.ok).toBe(false);
+
+    const newCodeAttemptB = await verifyAdminLoginAttempt(ownChanged.updatedSecurity, 'RaqiTeacher#99', {
+      deviceId: deviceB,
+      activatedTokens: [issued.token],
+    });
+    expect(newCodeAttemptB.ok).toBe(true);
+
+    // Device-binding still blocks Device C even with the new custom code
+    const newCodeAttemptC = await verifyAdminLoginAttempt(ownChanged.updatedSecurity, 'RaqiTeacher#99', {
+      deviceId: deviceC,
+      activatedTokens: [],
+    });
+    expect(newCodeAttemptC.ok).toBe(false);
+    if (!newCodeAttemptC.ok) {
+      expect(newCodeAttemptC.reason).toBe('device_activation_required');
+    }
   });
 });
 

@@ -897,6 +897,89 @@ export async function regenerateAdminUserCode(
   };
 }
 
+export async function changeOwnAdminUserCode(
+  security: AdminSecurityConfig,
+  params: {
+    userId: string;
+    newCode: string;
+    confirmCode: string;
+    fallbackSession?: Extract<AdminSession, { role: 'admin_user' }>;
+    fallbackDeviceId?: string;
+  },
+  now = Date.now()
+): Promise<{
+  updatedSecurity: AdminSecurityConfig;
+  account: AdminUserAccount;
+}> {
+  const cleanCode = normalizeAccessCode(params.newCode);
+  const codeErr = validateNewPasscode(cleanCode, params.confirmCode);
+  if (codeErr) {
+    throw new Error(codeErr);
+  }
+
+  await ensureUniqueCode(security, cleanCode, params.userId);
+
+  const idx = security.adminUsers.findIndex((u) => u.id === params.userId);
+  if (idx < 0 && !params.fallbackSession) {
+    throw new Error('حساب المستخدم الإداري غير موجود.');
+  }
+
+  const salt = generateSaltHex();
+  const hash = await derivePasscodeHash(cleanCode, salt);
+  const prefix = maskCodePrefix(cleanCode);
+
+  if (idx >= 0) {
+    const existing = security.adminUsers[idx];
+    if (existing.status !== 'active') {
+      throw new Error('تم إيقاف هذا الحساب مؤقتاً ولا يمكن تغيير رمزه.');
+    }
+    const updatedAccount: AdminUserAccount = {
+      ...existing,
+      codePrefix: prefix,
+      codeSalt: salt,
+      codeHash: hash,
+      updatedAt: now,
+    };
+    const nextUsers = [...security.adminUsers];
+    nextUsers[idx] = updatedAccount;
+    return {
+      updatedSecurity: {
+        ...security,
+        adminUsers: nextUsers,
+      },
+      account: updatedAccount,
+    };
+  }
+
+  const sess = params.fallbackSession!;
+  const syncedAccount: AdminUserAccount = {
+    id: sess.userId,
+    name: sess.displayName,
+    codePrefix: prefix,
+    codeSalt: salt,
+    codeHash: hash,
+    permissions: [...sess.permissions],
+    scopeMode: sess.scopeMode,
+    allowedSubjectIds: [...sess.allowedSubjectIds],
+    allowedGradeIds: [...sess.allowedGradeIds],
+    deviceBound: Boolean(params.fallbackDeviceId),
+    lastActivatedDeviceId: params.fallbackDeviceId,
+    status: 'active',
+    usageCount: 1,
+    lastUsedAt: now,
+    createdAt: sess.authenticatedAt,
+    updatedAt: now,
+  };
+
+  return {
+    updatedSecurity: {
+      ...security,
+      adminUsers: [syncedAccount, ...security.adminUsers],
+    },
+    account: syncedAccount,
+  };
+}
+
 export function updateAdminUserAccount(
   security: AdminSecurityConfig,
   userId: string,
