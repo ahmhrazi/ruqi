@@ -1517,5 +1517,148 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
   });
 });
 
+describe('Phase 4: Automatic Question Generation & Document Import (.docx / PDF / TXT)', () => {
+  it('auto-generates diverse validated questions from lesson cards and avoids duplicating existing prompts', async () => {
+    const { generateQuestionsFromLesson } = await import('../core/questionGenerator');
+    const now = Date.now();
+
+    const sampleLesson: Lesson = {
+      id: 'lesson_solar',
+      unitId: 'unit_space',
+      title: 'النظام الشمسي',
+      summary: 'تعرف على الشمس والكواكب الدائرة حولها.',
+      order: 0,
+      estimatedMinutes: 6,
+      learningCards: [
+        {
+          id: 'c1',
+          title: 'الشمس',
+          body: 'نجم مضيء يمد الأرض بالضوء والحرارة اللازمين للحياة.',
+          keyTakeaway: 'الشمس مركز النظام الشمسي وأكبر أجرامه.',
+        },
+        {
+          id: 'c2',
+          title: 'عطارد',
+          body: 'أقرب الكواكب إلى الشمس ويدور حولها بسرعة كبيرة.',
+          keyTakeaway: 'عطارد أصغر كواكب المجموعة الشمسية وأقربها للشمس.',
+        },
+        {
+          id: 'c3',
+          title: 'المشتري',
+          body: 'كوكب غازي ضخم يمتاز ببقعته الحمراء الشهيرة.',
+          keyTakeaway: 'المشتري أكبر كواكب المجموعة الشمسية حجماً.',
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const drafts = generateQuestionsFromLesson({
+      lesson: sampleLesson,
+      maxCount: 8,
+    });
+
+    expect(drafts.length).toBeGreaterThanOrEqual(5);
+    expect(new Set(drafts.map((d) => d.type)).size).toBeGreaterThanOrEqual(3);
+
+    for (const draft of drafts) {
+      const spec = getQuestionTypeSpec(draft.type);
+      expect(
+        spec?.validatePayload(draft.payload as unknown as Record<string, unknown>)
+      ).toBeNull();
+    }
+
+    // Re-running with existingQuestions excludes already-generated prompts
+    const savedSubset: Question[] = drafts.slice(0, 3).map((d, idx) => ({
+      ...d,
+      id: `q_existing_${idx}`,
+      order: idx,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    const secondRun = generateQuestionsFromLesson({
+      lesson: sampleLesson,
+      existingQuestions: savedSubset,
+      maxCount: 8,
+    });
+    const savedPrompts = new Set(savedSubset.map((q) => q.prompt));
+    for (const d of secondRun) {
+      expect(savedPrompts.has(d.prompt)).toBe(false);
+    }
+  });
+
+  it('extracts structured Arabic lesson cards and formatted questions from Word (.docx) archives and rejects legacy .doc', async () => {
+    const JSZip = (await import('jszip')).default;
+    const {
+      extractParagraphsFromDocxBytes,
+      extractParagraphsFromPlainText,
+      parseParagraphsToLessonDraft,
+      parseParagraphsToQuestionDrafts,
+    } = await import('../core/documentParser');
+
+    // 1. Legacy binary .doc magic header must produce a clear Arabic error
+    const legacyDoc = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1]).buffer;
+    await expect(extractParagraphsFromDocxBytes(legacyDoc)).rejects.toThrow(/\.docx/);
+
+    // 2. Build a real .docx ZIP archive with Arabic Heading1 + body + takeaway
+    const zip = new JSZip();
+    const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+          <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>حالات المادة الثلاث</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>الحالة الصلبة</w:t></w:r></w:p>
+          <w:p><w:r><w:t>للمادة الصلبة شكل ثابت وحجم محدد لا يتغير بسهولة.</w:t></w:r></w:p>
+          <w:p><w:r><w:t>فكرة مهمة: جزيئات المادة الصلبة متقاربة جداً.</w:t></w:r></w:p>
+          <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>الحالة السائلة</w:t></w:r></w:p>
+          <w:p><w:r><w:t>تأخذ السوائل شكل الإناء الذي توضع فيه ولها حجم ثابت.</w:t></w:r></w:p>
+        </w:body>
+      </w:document>`;
+    zip.file('word/document.xml', documentXml);
+    const docxBuffer = await zip.generateAsync({ type: 'arraybuffer' });
+
+    const paragraphs = await extractParagraphsFromDocxBytes(docxBuffer);
+    expect(paragraphs.length).toBeGreaterThanOrEqual(5);
+
+    const lessonDraft = parseParagraphsToLessonDraft(paragraphs, 'matter.docx');
+    expect(lessonDraft.title).toBe('حالات المادة الثلاث');
+    expect(lessonDraft.cards).toHaveLength(2);
+    expect(lessonDraft.cards[0].title).toBe('الحالة الصلبة');
+    expect(lessonDraft.cards[0].keyTakeaway).toContain('جزيئات المادة الصلبة');
+    expect(lessonDraft.cards[1].title).toBe('الحالة السائلة');
+
+    // Fallback: prose document passed into question parser auto-generates valid questions
+    const proseQuestions = parseParagraphsToQuestionDrafts(paragraphs, 'lesson_matter', 'matter.docx');
+    expect(proseQuestions.usedAutoFallback).toBe(true);
+    expect(proseQuestions.drafts.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Formatted Arabic exam text parses into exact multiple-choice, true/false & fill-blank drafts
+    const quizText = [
+      '1. ما عاصمة المملكة العربية السعودية؟',
+      'أ) جدة',
+      'ب) الرياض *',
+      'ج) الدمام',
+      '2. تدور الأرض حول الشمس مرة كل سنة. (صح)',
+      '3. العنصر المسؤول عن امتصاص الضوء في النبات هو ______.',
+      'الإجابة: الكلوروفيل',
+    ].join('\n');
+
+    const quizParagraphs = extractParagraphsFromPlainText(quizText);
+    const parsedQuiz = parseParagraphsToQuestionDrafts(quizParagraphs, 'lesson_quiz_1');
+    expect(parsedQuiz.usedAutoFallback).toBe(false);
+    expect(parsedQuiz.drafts).toHaveLength(3);
+    expect(parsedQuiz.drafts[0].type).toBe('multiple_choice');
+    expect(parsedQuiz.drafts[1].type).toBe('true_false');
+    expect(parsedQuiz.drafts[2].type).toBe('fill_blank');
+
+    for (const q of parsedQuiz.drafts) {
+      expect(
+        getQuestionTypeSpec(q.type)?.validatePayload(
+          q.payload as unknown as Record<string, unknown>
+        )
+      ).toBeNull();
+    }
+  });
+});
+
 
 
