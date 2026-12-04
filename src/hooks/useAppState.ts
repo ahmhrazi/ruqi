@@ -221,6 +221,7 @@ export function useAppState() {
       summary: input.summary.trim(),
       estimatedMinutes: Math.max(1, input.estimatedMinutes || 5),
       learningCards: input.learningCards,
+      customArcade: input.customArcade !== undefined ? input.customArcade : existing?.customArcade,
       order: input.order ?? existing?.order ?? siblings.length,
       isDemo: input.isDemo ?? existing?.isDemo,
       createdAt: existing?.createdAt ?? now,

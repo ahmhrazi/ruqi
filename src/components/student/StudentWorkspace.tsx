@@ -9,7 +9,9 @@ import {
   ArrowRight,
   Award,
   BookOpen,
+  Box,
   CheckCircle2,
+  CircleDot,
   Clock,
   Compass,
   Crown,
@@ -26,10 +28,12 @@ import {
   Sun,
   Target,
   TrendingUp,
+  Tv,
   Type,
   Upload,
   X,
 } from 'lucide-react';
+import { ARCADE_TEMPLATES, type ArcadeGameId } from '../../core/arcadeGames';
 import {
   ACHIEVEMENT_CATALOG,
   buildStudentAnalytics,
@@ -51,6 +55,7 @@ import type {
   UnlockedAchievement,
 } from '../../core/types';
 import { getAvatarIcon } from '../auth/ProfileSetupGate';
+import { WordwallGamesModal } from '../games/WordwallGamesModal';
 import { QuizRunnerModal } from '../quiz/QuizRunnerModal';
 import { StudentGuidedTour } from './StudentGuidedTour';
 
@@ -224,9 +229,22 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
     subjectId?: string;
   } | null>(null);
 
+  // Active Wordwall-style arcade activity state
+  const [arcadeScope, setArcadeScope] = useState<string>('all');
+  const [arcadeSession, setArcadeSession] = useState<{
+    open: boolean;
+    gameId: ArcadeGameId;
+    scopeTitle: string;
+    questions: Question[];
+    lessons: Lesson[];
+    lessonId?: string;
+    unitId?: string;
+    subjectId?: string;
+  } | null>(null);
+
   // Escape exits dimmed reading focus smoothly
   useEffect(() => {
-    if (!studyingLessonId || !readingDimEnabled || quizSession?.open) return;
+    if (!studyingLessonId || !readingDimEnabled || quizSession?.open || arcadeSession?.open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -235,7 +253,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleReadingDim, quizSession?.open, readingDimEnabled, studyingLessonId]);
+  }, [arcadeSession?.open, handleToggleReadingDim, quizSession?.open, readingDimEnabled, studyingLessonId]);
 
   // Challenge builder state
   const [challengeMode, setChallengeMode] = useState<GameModeId>('timed_challenge');
@@ -379,6 +397,65 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
     });
   };
 
+  const launchArcadeGame = (
+    gameId: ArcadeGameId,
+    override?: { scopeTitle: string; lessons: Lesson[]; questions: Question[]; lessonId?: string; unitId?: string }
+  ) => {
+    if (override) {
+      setArcadeSession({
+        open: true,
+        gameId,
+        scopeTitle: override.scopeTitle,
+        lessons: override.lessons,
+        questions: override.questions,
+        lessonId: override.lessonId,
+        unitId: override.unitId,
+        subjectId: activeSubject?.id,
+      });
+      return;
+    }
+
+    let scopedLessons: Lesson[] = gradeLessons.length > 0 ? gradeLessons : state.lessons;
+    let scopeTitle = activeGrade
+      ? `${activeSubject?.name ?? ''} · ${activeGrade.name}`
+      : 'جميع الدروس المتاحة';
+    let targetLessonId: string | undefined;
+    let targetUnitId: string | undefined;
+
+    if (arcadeScope.startsWith('lesson:')) {
+      const id = arcadeScope.slice('lesson:'.length);
+      const foundLesson = state.lessons.find((l) => l.id === id);
+      if (foundLesson) {
+        scopedLessons = [foundLesson];
+        scopeTitle = `درس: ${foundLesson.title}`;
+        targetLessonId = foundLesson.id;
+        targetUnitId = foundLesson.unitId;
+      }
+    } else if (arcadeScope.startsWith('unit:')) {
+      const id = arcadeScope.slice('unit:'.length);
+      const foundUnit = state.units.find((u) => u.id === id);
+      if (foundUnit) {
+        scopedLessons = state.lessons.filter((l) => l.unitId === foundUnit.id);
+        scopeTitle = `وحدة: ${foundUnit.title}`;
+        targetUnitId = foundUnit.id;
+      }
+    }
+
+    const lessonIdSet = new Set(scopedLessons.map((l) => l.id));
+    const scopedQuestions = state.questions.filter((q) => lessonIdSet.has(q.lessonId));
+
+    setArcadeSession({
+      open: true,
+      gameId,
+      scopeTitle,
+      lessons: scopedLessons,
+      questions: scopedQuestions,
+      lessonId: targetLessonId,
+      unitId: targetUnitId,
+      subjectId: activeSubject?.id,
+    });
+  };
+
   const openLessonStudy = (lesson: Lesson) => {
     setStudyingLessonId(lesson.id);
     setCardIndex(0);
@@ -397,7 +474,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
     const activeCard = cards[cardIndex];
     const lessonProg = progressByLesson.get(studyingLesson.id);
     const lessonQuestionsCount = state.questions.filter((q) => q.lessonId === studyingLesson.id).length;
-    const isDimmedFocus = readingDimEnabled && !quizSession?.open;
+    const isDimmedFocus = readingDimEnabled && !quizSession?.open && !arcadeSession?.open;
 
     const fontScaleStyles: Record<
       ReadingFontScale,
@@ -691,6 +768,49 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
                 )}
               </div>
             )}
+
+            {(lessonQuestionsCount > 0 || cards.length >= 2) && (
+              <div className="mt-6 border-t border-[#E3DFD3] pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <p className="font-display text-sm font-bold text-[#102D4B]">
+                    أنشطة وألعاب تفاعلية على هذا الدرس
+                  </p>
+                  <span className="text-xs text-slate-500">اختر نمط اللعب للمراجعة الممتعة</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {ARCADE_TEMPLATES.map((tpl) => {
+                    const tplIcons: Record<ArcadeGameId, React.ComponentType<{ className?: string }>> = {
+                      spin_wheel: CircleDot,
+                      memory_match: Layers,
+                      gameshow_quiz: Tv,
+                      open_box: Box,
+                      balloon_pop: Gamepad2,
+                    };
+                    const TplIcon = tplIcons[tpl.id];
+                    const lessonQs = state.questions.filter((q) => q.lessonId === studyingLesson.id);
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() =>
+                          launchArcadeGame(tpl.id, {
+                            scopeTitle: `درس: ${studyingLesson.title}`,
+                            lessons: [studyingLesson],
+                            questions: lessonQs,
+                            lessonId: studyingLesson.id,
+                            unitId: studyingLesson.unitId,
+                          })
+                        }
+                        className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-[#E3DFD3] bg-[#F6F5F0] px-3.5 py-2 text-xs font-bold text-[#102D4B] hover:border-[#3287B8] hover:bg-white transition-colors"
+                      >
+                        <TplIcon className={`h-4 w-4 ${tpl.accentText}`} />
+                        <span>{tpl.title}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </section>
         </div>
 
@@ -709,6 +829,24 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
             subjectId={quizSession.subjectId}
             onComplete={onCompleteQuiz}
             onClose={() => setQuizSession(null)}
+          />
+        )}
+
+        {arcadeSession && (
+          <WordwallGamesModal
+            open={arcadeSession.open}
+            gameId={arcadeSession.gameId}
+            scopeTitle={arcadeSession.scopeTitle}
+            questions={arcadeSession.questions}
+            lessons={arcadeSession.lessons}
+            lessonId={arcadeSession.lessonId}
+            unitId={arcadeSession.unitId}
+            subjectId={arcadeSession.subjectId}
+            soundEnabled={state.settings.soundEnabled}
+            soundPack={state.settings.soundPack}
+            onToggleSound={onToggleSound}
+            onComplete={onCompleteQuiz}
+            onClose={() => setArcadeSession(null)}
           />
         )}
       </div>
@@ -1205,15 +1343,95 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
 
       {/* CHALLENGES & GAMES TAB */}
       {activeTab === 'challenges' && (
-        <section className="space-y-6">
+        <section className="space-y-7">
           <div>
             <p className="text-xs font-semibold text-[#3287B8]">محرك الألعاب التعليمية</p>
             <h1 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold text-[#102D4B]">
               التحديات والألعاب
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              خصّص جولتك التعليمية كما تحب: اختر الزمن، عدد الأسئلة، ومستوى الصعوبة.
+              اختر نشاطاً تفاعلياً مرحاً من الألعاب الصفية، أو صمّم جولة تحدٍّ مخصصة بالوقت والصعوبة.
             </p>
+          </div>
+
+          {/* Wordwall-style Interactive Classroom Games */}
+          <div className="rounded-3xl border border-[#E3DFD3] bg-white p-5 sm:p-7 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <p className="text-xs font-bold text-[#3287B8]">أنشطة صفية تفاعلية</p>
+                <h2 className="mt-1 font-display text-xl font-extrabold text-[#102D4B]">
+                  ألعاب المراجعة والتشويق
+                </h2>
+                <p className="mt-1 text-xs sm:text-sm text-slate-600">
+                  تتولّد الألعاب تلقائياً من أسئلة وبطاقات المنهج وتحسب نقاطك فوراً.
+                </p>
+              </div>
+
+              <div className="w-full sm:w-72">
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  نطاق محتوى الألعاب
+                </label>
+                <select
+                  value={arcadeScope}
+                  onChange={(e) => setArcadeScope(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-[#E3DFD3] bg-[#F6F5F0] px-3.5 py-2 text-sm font-semibold text-[#102D4B] focus:border-[#3287B8] focus:outline-none"
+                >
+                  <option value="all">
+                    كل دروس {activeGrade?.name ?? 'المنهج المتاح'}
+                  </option>
+                  {gradeUnits.map((u) => (
+                    <option key={`unit:${u.id}`} value={`unit:${u.id}`}>
+                      وحدة: {u.title}
+                    </option>
+                  ))}
+                  {gradeLessons.map((l) => (
+                    <option key={`lesson:${l.id}`} value={`lesson:${l.id}`}>
+                      درس: {l.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {ARCADE_TEMPLATES.map((game) => {
+                const iconMap: Record<ArcadeGameId, React.ComponentType<{ className?: string }>> = {
+                  spin_wheel: CircleDot,
+                  memory_match: Layers,
+                  gameshow_quiz: Tv,
+                  open_box: Box,
+                  balloon_pop: Gamepad2,
+                };
+                const GameIcon = iconMap[game.id];
+
+                return (
+                  <button
+                    key={game.id}
+                    type="button"
+                    onClick={() => launchArcadeGame(game.id)}
+                    className="group flex flex-col justify-between rounded-2xl border border-[#E3DFD3] bg-[#F6F5F0] p-5 text-right hover:border-[#3287B8] hover:bg-white transition-all"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className={`flex h-11 w-11 items-center justify-center rounded-xl ${game.accentBg} ${game.accentText}`}>
+                          <GameIcon className="h-5 w-5" />
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[#3287B8] group-hover:translate-x-[-2px] transition-transform">
+                          العب الآن
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                        </span>
+                      </div>
+                      <h3 className="mt-3.5 font-display text-base font-extrabold text-[#102D4B]">
+                        {game.title}
+                      </h3>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                        {game.shortDesc}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -1596,9 +1814,28 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
         />
       )}
 
+      {/* Wordwall-style Arcade Games Overlay */}
+      {arcadeSession && (
+        <WordwallGamesModal
+          open={arcadeSession.open}
+          gameId={arcadeSession.gameId}
+          scopeTitle={arcadeSession.scopeTitle}
+          questions={arcadeSession.questions}
+          lessons={arcadeSession.lessons}
+          lessonId={arcadeSession.lessonId}
+          unitId={arcadeSession.unitId}
+          subjectId={arcadeSession.subjectId}
+          soundEnabled={state.settings.soundEnabled}
+          soundPack={state.settings.soundPack}
+          onToggleSound={onToggleSound}
+          onComplete={onCompleteQuiz}
+          onClose={() => setArcadeSession(null)}
+        />
+      )}
+
       {/* First Sign-In Guided Tour Overlay */}
       <StudentGuidedTour
-        open={tourOpen && !quizSession?.open}
+        open={tourOpen && !quizSession?.open && !arcadeSession?.open}
         studentName={state.profile.name}
         soundEnabled={state.settings.soundEnabled}
         soundPack={state.settings.soundPack}

@@ -15,6 +15,7 @@ import {
   EyeOff,
   FileUp,
   FolderTree,
+  Gamepad2,
   KeyRound,
   Lock,
   Plus,
@@ -53,6 +54,7 @@ import { ConfirmDialog } from '../common/ConfirmDialog';
 import { AdminAccessManager } from './AdminAccessManager';
 import { AutoQuestionGeneratorModal } from './AutoQuestionGeneratorModal';
 import { DocumentImportModal } from './DocumentImportModal';
+import { GameQuestionsEditorModal } from './GameQuestionsEditorModal';
 import { LessonEditorModal } from './LessonEditorModal';
 import { QuestionEditorModal } from './QuestionEditorModal';
 
@@ -154,6 +156,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     open: false,
   });
   const [autoGenOpen, setAutoGenOpen] = useState(false);
+  const [gameEditorOpen, setGameEditorOpen] = useState(false);
   const [docImportModal, setDocImportModal] = useState<{
     open: boolean;
     mode: 'lesson' | 'questions';
@@ -902,6 +905,27 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <button
                     type="button"
                     disabled={!currentLesson}
+                    onClick={() => setGameEditorOpen(true)}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-[#3287B8]/40 bg-[#83D0D8]/15 px-3.5 py-2 text-xs font-bold text-[#102D4B] hover:bg-[#83D0D8]/28 disabled:opacity-40"
+                    title="تخصيص وتعديل أسئلة عجلة الحظ، الذاكرة، العرض التلفزيوني، افتح الصندوق، والبالونات لهذا الدرس"
+                  >
+                    <Gamepad2 className="h-4 w-4 text-[#3287B8]" />
+                    <span>
+                      تخصيص أسئلة الألعاب
+                      {currentLesson?.customArcade &&
+                      (currentLesson.customArcade.customChoiceItems.length > 0 ||
+                        currentLesson.customArcade.customMemoryPairs.length > 0)
+                        ? ` (${
+                            currentLesson.customArcade.customChoiceItems.length +
+                            currentLesson.customArcade.customMemoryPairs.length
+                          })`
+                        : ''}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!currentLesson}
                     onClick={() => setDocImportModal({ open: true, mode: 'questions' })}
                     className="min-h-[40px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
                     title="استيراد أسئلة من ملف PDF أو Word"
@@ -1606,6 +1630,29 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             );
           }}
           onClose={() => setDocImportModal({ open: false, mode: 'lesson' })}
+        />
+      )}
+
+      {/* Custom Game Questions Editor Modal */}
+      {currentLesson && (
+        <GameQuestionsEditorModal
+          open={gameEditorOpen}
+          lesson={currentLesson}
+          lessonQuestions={questionsForLesson}
+          onSave={async (customArcade) => {
+            await actions.saveLesson({
+              id: currentLesson.id,
+              unitId: currentLesson.unitId,
+              title: currentLesson.title,
+              summary: currentLesson.summary,
+              estimatedMinutes: currentLesson.estimatedMinutes,
+              learningCards: currentLesson.learningCards,
+              customArcade,
+              order: currentLesson.order,
+            });
+            showNotice('success', 'تم حفظ أسئلة الألعاب الصفية للدرس بنجاح.');
+          }}
+          onClose={() => setGameEditorOpen(false)}
         />
       )}
 

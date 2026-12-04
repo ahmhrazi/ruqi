@@ -56,6 +56,39 @@ export interface LearningCard {
   mediaUrl?: string;
 }
 
+export type ArcadeChoiceGameTarget =
+  | 'spin_wheel'
+  | 'gameshow_quiz'
+  | 'open_box'
+  | 'balloon_pop';
+
+export interface CustomArcadeChoiceQuestion {
+  id: string;
+  prompt: string;
+  options: Array<{ id: string; text: string }>;
+  correctOptionId: string;
+  hint?: string;
+  explanation?: string;
+  points: number;
+  /** When empty or omitted, applies to all 4 choice-based games */
+  targetGames?: ArcadeChoiceGameTarget[];
+}
+
+export interface CustomArcadeMemoryPair {
+  id: string;
+  leftText: string;
+  rightText: string;
+  hint?: string;
+}
+
+export interface LessonArcadeConfig {
+  choiceSourceMode?: 'merge' | 'custom_only';
+  memorySourceMode?: 'merge' | 'custom_only';
+  customChoiceItems: CustomArcadeChoiceQuestion[];
+  customMemoryPairs: CustomArcadeMemoryPair[];
+  updatedAt?: number;
+}
+
 export interface Lesson {
   id: string;
   unitId: string;
@@ -65,6 +98,7 @@ export interface Lesson {
   estimatedMinutes: number;
   isDemo?: boolean;
   learningCards: LearningCard[];
+  customArcade?: LessonArcadeConfig;
   createdAt: number;
   updatedAt: number;
 }
@@ -165,7 +199,17 @@ export interface QuestionAttemptDetail {
   timeSpentSeconds: number;
 }
 
-export type GameModeId = 'lesson_quiz' | 'timed_challenge' | 'practice' | 'mistakes_review' | 'unit_challenge';
+export type GameModeId =
+  | 'lesson_quiz'
+  | 'timed_challenge'
+  | 'practice'
+  | 'mistakes_review'
+  | 'unit_challenge'
+  | 'spin_wheel'
+  | 'memory_match'
+  | 'gameshow_quiz'
+  | 'open_box'
+  | 'balloon_pop';
 
 export interface QuizAttempt {
   id: string;

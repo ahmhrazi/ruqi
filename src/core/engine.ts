@@ -244,13 +244,15 @@ export function processCompletedQuizSession(params: {
     const existing = mistakeMap.get(detail.questionId);
 
     if (!detail.isCorrect) {
-      mistakeMap.set(detail.questionId, {
-        questionId: detail.questionId,
-        lessonId,
-        wrongCount: (existing?.wrongCount ?? 0) + 1,
-        resolved: false,
-        lastWrongAt: now,
-      });
+      if (q) {
+        mistakeMap.set(detail.questionId, {
+          questionId: detail.questionId,
+          lessonId,
+          wrongCount: (existing?.wrongCount ?? 0) + 1,
+          resolved: false,
+          lastWrongAt: now,
+        });
+      }
     } else if (existing && !existing.resolved) {
       mistakeMap.set(detail.questionId, {
         ...existing,

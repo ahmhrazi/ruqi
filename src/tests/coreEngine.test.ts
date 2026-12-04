@@ -1660,5 +1660,304 @@ describe('Phase 4: Automatic Question Generation & Document Import (.docx / PDF 
   });
 });
 
+describe('Phase 5: Wordwall-style Arcade Games Engine & Session Scoring', () => {
+  it('adapts all question types and learning cards into choice decks, memory pairs, and open-box boards', async () => {
+    const {
+      ARCADE_TEMPLATES,
+      buildArcadeChoiceDeck,
+      buildMemoryMatchPairs,
+      buildOpenBoxBoard,
+    } = await import('../core/arcadeGames');
+    const now = Date.now();
 
+    expect(ARCADE_TEMPLATES.map((t) => t.id)).toEqual([
+      'spin_wheel',
+      'memory_match',
+      'gameshow_quiz',
+      'open_box',
+      'balloon_pop',
+    ]);
 
+    const lessons: Lesson[] = [
+      {
+        id: 'lesson_arcade_1',
+        unitId: 'unit_arcade_1',
+        title: 'الكائنات الحية',
+        summary: 'خصائص الكائنات الحية وتصنيفها.',
+        order: 0,
+        estimatedMinutes: 5,
+        learningCards: [
+          {
+            id: 'card_a',
+            title: 'التنفس الخلوي',
+            body: 'عملية حيوية تنتج الطاقة داخل الخلية.',
+            keyTakeaway: 'إنتاج الطاقة في الخلايا الحية',
+          },
+          {
+            id: 'card_b',
+            title: 'البناء الضوئي',
+            body: 'يصنع النبات غذاءه باستخدام ضوء الشمس.',
+            keyTakeaway: 'صنع الغذاء في النباتات الخضراء',
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const questions: Question[] = [
+      {
+        id: 'q_arc_mc',
+        lessonId: 'lesson_arcade_1',
+        type: 'multiple_choice',
+        prompt: 'أي مما يلي يميز النبات الأخضر؟',
+        explanation: 'يصنع النبات غذاءه بالبناء الضوئي.',
+        difficulty: 'easy',
+        points: 10,
+        order: 0,
+        payload: {
+          options: [
+            { id: 'o1', text: 'البناء الضوئي' },
+            { id: 'o2', text: 'الطيران' },
+            { id: 'o3', text: 'الغوص' },
+          ],
+          correctOptionId: 'o1',
+        },
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'q_arc_tf',
+        lessonId: 'lesson_arcade_1',
+        type: 'true_false',
+        prompt: 'تحتاج الكائنات الحية إلى الماء للنمو.',
+        explanation: 'الماء ضروري لجميع الكائنات الحية.',
+        difficulty: 'easy',
+        points: 10,
+        order: 1,
+        payload: { correctAnswer: true },
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'q_arc_match',
+        lessonId: 'lesson_arcade_1',
+        type: 'matching',
+        prompt: 'طابق كل عضو بوظيفته',
+        explanation: 'لكل عضو دور محدد.',
+        difficulty: 'medium',
+        points: 15,
+        order: 2,
+        payload: {
+          pairs: [
+            { id: 'p1', left: 'الجذر', right: 'امتصاص الماء' },
+            { id: 'p2', left: 'الورقة', right: 'صنع الغذاء' },
+          ],
+        },
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'q_arc_fill',
+        lessonId: 'lesson_arcade_1',
+        type: 'fill_blank',
+        prompt: 'وحدة بناء جسم الكائن الحي هي ______.',
+        explanation: 'الخلية هي وحدة البناء.',
+        difficulty: 'medium',
+        points: 10,
+        order: 3,
+        payload: {
+          acceptedAnswers: ['الخلية'],
+          wordBank: ['الخلية', 'الذرة', 'الصخرة'],
+        },
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const deck = buildArcadeChoiceDeck({ questions, lessons, maxItems: 8 });
+    expect(deck.length).toBeGreaterThanOrEqual(4);
+    for (const item of deck) {
+      expect(item.options.length).toBeGreaterThanOrEqual(2);
+      expect(item.options.filter((o) => o.isCorrect)).toHaveLength(1);
+    }
+
+    const pairs = buildMemoryMatchPairs({ questions, lessons, maxPairs: 6 });
+    expect(pairs.length).toBeGreaterThanOrEqual(4);
+    const leftSet = new Set(pairs.map((p) => p.leftText));
+    expect(leftSet.size).toBe(pairs.length);
+
+    const boxes = buildOpenBoxBoard({ choiceItems: deck, totalBoxes: 8 });
+    expect(boxes.length).toBeGreaterThanOrEqual(4);
+    expect(boxes.some((b) => b.kind === 'question')).toBe(true);
+    expect(boxes.some((b) => b.kind === 'bonus')).toBe(true);
+  });
+
+  it('credits arcade quiz sessions and skips dangling mistake records for card-derived prompts', () => {
+    const realQuestion: Question = {
+      id: 'q_real_1',
+      lessonId: 'lesson_1',
+      type: 'true_false',
+      prompt: 'سؤال حقيقي',
+      explanation: 'شرح',
+      difficulty: 'easy',
+      points: 10,
+      order: 0,
+      payload: { correctAnswer: true },
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const outcome = processCompletedQuizSession({
+      mode: 'spin_wheel',
+      lessonId: 'lesson_1',
+      details: [
+        {
+          questionId: 'q_real_1',
+          questionPrompt: 'سؤال حقيقي',
+          questionType: 'true_false',
+          isCorrect: true,
+          earnedPoints: 10,
+          timeSpentSeconds: 4,
+        },
+        {
+          questionId: 'arcade_card_lesson_1_card_1',
+          questionPrompt: 'بطاقة مضافة من الملخص',
+          questionType: 'multiple_choice',
+          isCorrect: false,
+          earnedPoints: 0,
+          timeSpentSeconds: 5,
+        },
+      ],
+      questionsById: new Map([['q_real_1', realQuestion]]),
+      profile: DEFAULT_STUDENT_PROFILE,
+      existingProgress: [],
+      existingMistakes: [],
+      existingAttempts: [],
+      existingAchievements: [],
+      now: 1764500090000,
+    });
+
+    expect(outcome.attempt.mode).toBe('spin_wheel');
+    expect(outcome.updatedProfile.totalPoints).toBe(10);
+    // Card-derived synthetic prompt must NOT pollute unresolved mistakes bank
+    expect(outcome.updatedMistakes).toHaveLength(0);
+  });
+
+  it('supports per-lesson and per-game custom questions, custom_only mode, and persists customArcade in curriculum snapshots', async () => {
+    const {
+      buildArcadeChoiceDeck,
+      buildMemoryMatchPairs,
+      convertLessonToEditableCustomArcade,
+    } = await import('../core/arcadeGames');
+    const now = Date.now();
+
+    const baseQuestions: Question[] = [
+      {
+        id: 'q_formal_1',
+        lessonId: 'lesson_custom_arc',
+        type: 'true_false',
+        prompt: 'سؤال اختبار رسمي لا يجب أن يظهر في وضع المخصص فقط',
+        explanation: 'توضيح',
+        difficulty: 'easy',
+        points: 10,
+        order: 0,
+        payload: { correctAnswer: true },
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+
+    const lessonWithCustom: Lesson = {
+      id: 'lesson_custom_arc',
+      unitId: 'unit_demo_intro',
+      title: 'درس الطاقة',
+      summary: 'ملخص الطاقة',
+      order: 0,
+      estimatedMinutes: 5,
+      learningCards: [
+        {
+          id: 'c_ener',
+          title: 'الطاقة الحركية',
+          body: 'الطاقة الناتجة عن حركة الجسم.',
+          keyTakeaway: 'طاقة ناتجة عن الحركة',
+        },
+      ],
+      customArcade: {
+        choiceSourceMode: 'custom_only',
+        memorySourceMode: 'custom_only',
+        customChoiceItems: [
+          {
+            id: 'cg_spin_only',
+            prompt: 'سؤال مخصص لعجلة الحظ فقط',
+            options: [
+              { id: 'a', text: 'إجابة عجلة صحيحة' },
+              { id: 'b', text: 'خيار آخر' },
+            ],
+            correctOptionId: 'a',
+            points: 15,
+            targetGames: ['spin_wheel'],
+          },
+          {
+            id: 'cg_balloon',
+            prompt: 'سؤال عام لجميع الألعاب',
+            options: [
+              { id: 'a', text: 'إجابة البالون الصحيحة' },
+              { id: 'b', text: 'خيار مضلل' },
+            ],
+            correctOptionId: 'a',
+            points: 10,
+          },
+        ],
+        customMemoryPairs: [
+          { id: 'mp1', leftText: 'وحدة قياس الطاقة', rightText: 'الجول' },
+          { id: 'mp2', leftText: 'وحدة قياس القوة', rightText: 'النيوتن' },
+        ],
+        updatedAt: now,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const spinDeck = buildArcadeChoiceDeck({
+      questions: baseQuestions,
+      lessons: [lessonWithCustom],
+      gameId: 'spin_wheel',
+    });
+    expect(spinDeck.map((d) => d.prompt)).toContain('سؤال مخصص لعجلة الحظ فقط');
+    expect(spinDeck.map((d) => d.prompt)).toContain('سؤال عام لجميع الألعاب');
+    expect(spinDeck.map((d) => d.prompt)).not.toContain(
+      'سؤال اختبار رسمي لا يجب أن يظهر في وضع المخصص فقط'
+    );
+
+    const balloonDeck = buildArcadeChoiceDeck({
+      questions: baseQuestions,
+      lessons: [lessonWithCustom],
+      gameId: 'balloon_pop',
+    });
+    expect(balloonDeck.map((d) => d.prompt)).toEqual(['سؤال عام لجميع الألعاب']);
+
+    const memoryDeck = buildMemoryMatchPairs({
+      questions: baseQuestions,
+      lessons: [lessonWithCustom],
+    });
+    expect(memoryDeck).toHaveLength(2);
+    expect(memoryDeck.some((p) => p.rightText === 'الجول')).toBe(true);
+
+    // Helper extracts base questions cleanly for teacher cloning
+    const cloned = convertLessonToEditableCustomArcade({
+      lesson: lessonWithCustom,
+      lessonQuestions: baseQuestions,
+    });
+    expect(cloned.choiceItems).toHaveLength(1);
+    expect(cloned.memoryPairs.length).toBeGreaterThanOrEqual(1);
+
+    // Persists inside IndexedDB and curriculum export
+    await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
+    await storage.saveLesson(lessonWithCustom);
+    const exported = await storage.exportCurriculum();
+    const saved = exported.lessons.find((l) => l.id === 'lesson_custom_arc');
+    expect(saved?.customArcade?.customChoiceItems).toHaveLength(2);
+    expect(saved?.customArcade?.customMemoryPairs).toHaveLength(2);
+  });
+});

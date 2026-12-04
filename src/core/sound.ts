@@ -190,6 +190,41 @@ export const soundEffects = {
     }
   },
 
+  playWheelTick(enabled: boolean) {
+    if (!enabled) return;
+    try {
+      playSequence([{ freq: 620, glideToFreq: 420, offset: 0, duration: 0.035, wave: 'triangle', volume: 0.045 }]);
+    } catch {
+      // Ignore audio errors
+    }
+  },
+
+  playBoxOpen(enabled: boolean, pack: SoundPackId = 'classic_chime') {
+    if (!enabled) return;
+    try {
+      const wave: OscillatorType = pack === 'wooden_calm' ? 'sine' : 'triangle';
+      playSequence([
+        { freq: 440, offset: 0, duration: 0.07, wave, volume: 0.09 },
+        { freq: 659.25, offset: 0.06, duration: 0.14, wave, volume: 0.11 },
+      ]);
+    } catch {
+      // Ignore audio errors
+    }
+  },
+
+  playBalloonPop(enabled: boolean, pack: SoundPackId = 'classic_chime') {
+    if (!enabled) return;
+    try {
+      const wave: OscillatorType = pack === 'arcade_playful' ? 'triangle' : 'sine';
+      playSequence([
+        { freq: 520, glideToFreq: 190, offset: 0, duration: 0.065, wave, volume: 0.11 },
+        { freq: 880, offset: 0.04, duration: 0.09, wave: 'sine', volume: 0.08 },
+      ]);
+    } catch {
+      // Ignore audio errors
+    }
+  },
+
   playCelebration(enabled: boolean, pack: SoundPackId = 'classic_chime') {
     if (!enabled) return;
     try {
