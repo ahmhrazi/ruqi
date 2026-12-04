@@ -1149,6 +1149,10 @@ export const storage = {
       adminPinEnabled: true,
       adminPinCode: '',
       deviceId: existingSettings?.deviceId || generateDeviceId(),
+      lastPreseedSyncAt:
+        typeof preseed.exportedAt === 'number' && Number.isFinite(preseed.exportedAt)
+          ? preseed.exportedAt
+          : Date.now(),
       adminSecurity: {
         ...preseed.adminSecurity,
         signingPrivateKeyHex: undefined,
@@ -1156,5 +1160,74 @@ export const storage = {
     };
     await putRecord(STORES.SETTINGS, nextSettings);
     return true;
+  },
+
+  async syncFromPreseedIfNewer(preseed: PreseedBundle): Promise<boolean> {
+    if (!this.validatePreseedBundle(preseed)) {
+      return false;
+    }
+
+    const [existingSubjects, existingSettings] = await Promise.all([
+      getAllFromStore<Subject>(STORES.SUBJECTS),
+      getByKey<AppSettings>(STORES.SETTINGS, 'default'),
+    ]);
+
+    const alreadyHasCurriculum = existingSubjects.length > 0;
+    const alreadyHasOwner = Boolean(
+      existingSettings?.adminSecurity?.ownerPasscodeHash &&
+        existingSettings?.adminSecurity?.ownerPasscodeSalt
+    );
+
+    if (!alreadyHasCurriculum && !alreadyHasOwner) {
+      return this.seedFromPreseedIfEmpty(preseed);
+    }
+
+    const remoteExportedAt =
+      typeof preseed.exportedAt === 'number' && Number.isFinite(preseed.exportedAt)
+        ? preseed.exportedAt
+        : 0;
+    const lastSyncedAt = existingSettings?.lastPreseedSyncAt ?? 0;
+
+    if (remoteExportedAt <= lastSyncedAt) {
+      return false;
+    }
+
+    await this.importCurriculum(preseed.curriculum, 'merge');
+    await this.saveSettingsPatch({
+      lastPreseedSyncAt: remoteExportedAt,
+    });
+    return true;
+  },
+
+  extractStudentCurriculumSnapshot(raw: unknown): CurriculumSnapshot {
+    if (!raw || typeof raw !== 'object') {
+      throw new Error('الملف المحدد غير صالح أو تالف.');
+    }
+    const obj = raw as Record<string, unknown>;
+    if (obj.kind === 'full_backup') {
+      throw new Error('ملف النسخة الاحتياطية الكاملة مخصص للمشرف العام فقط؛ اطلب من المعلم ملف المنهج JSON.');
+    }
+
+    let snapshot: CurriculumSnapshot;
+    if (this.validatePreseedBundle(raw)) {
+      snapshot = raw.curriculum;
+    } else if (this.validateCurriculumSnapshot(raw)) {
+      snapshot = raw;
+    } else {
+      throw new Error('هذا الملف ليس ملف منهج صالحاً. اطلب من المعلم ملف المنهج بصيغة JSON.');
+    }
+
+    const totalEntities =
+      snapshot.subjects.length +
+      snapshot.grades.length +
+      snapshot.units.length +
+      snapshot.lessons.length +
+      snapshot.questions.length;
+
+    if (totalEntities === 0) {
+      throw new Error('ملف المنهج فارغ ولا يحتوي على مواد أو دروس.');
+    }
+
+    return snapshot;
   },
 };

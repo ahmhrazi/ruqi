@@ -52,6 +52,11 @@ export function useAppState() {
   const [state, setState] = useState<FullAppState>(EMPTY_STATE);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [autoSyncedCurriculum, setAutoSyncedCurriculum] = useState(false);
+
+  const dismissAutoSyncedNotice = useCallback(() => {
+    setAutoSyncedCurriculum(false);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -67,6 +72,15 @@ export function useAppState() {
     let active = true;
     (async () => {
       try {
+        let syncedFromHost = false;
+        let hadCurriculumBefore = false;
+        try {
+          const beforeLoad = await storage.exportCurriculum();
+          hadCurriculumBefore = beforeLoad.subjects.length > 0;
+        } catch {
+          hadCurriculumBefore = false;
+        }
+
         try {
           const seedRes = await fetch(resolvePublicAsset('/ruqi-seed.json'), {
             cache: 'no-store',
@@ -75,7 +89,7 @@ export function useAppState() {
             const rawText = await seedRes.text();
             const parsed = JSON.parse(rawText);
             if (storage.validatePreseedBundle(parsed)) {
-              await storage.seedFromPreseedIfEmpty(parsed);
+              syncedFromHost = await storage.syncFromPreseedIfNewer(parsed);
             }
           }
         } catch {
@@ -85,6 +99,9 @@ export function useAppState() {
         const loaded = await storage.loadAll();
         if (active) {
           setState(loaded);
+          if (syncedFromHost && hadCurriculumBefore) {
+            setAutoSyncedCurriculum(true);
+          }
           setLoading(false);
         }
       } catch (err) {
@@ -385,6 +402,35 @@ export function useAppState() {
     []
   );
 
+  const importStudentCurriculum = useCallback(
+    async (
+      raw: unknown
+    ): Promise<{ subjectsCount: number; lessonsCount: number; questionsCount: number }> => {
+      const snapshot = storage.extractStudentCurriculumSnapshot(raw);
+      await storage.importCurriculum(snapshot, 'merge');
+
+      const currentSubject = state.subjects.find((s) => s.id === state.profile.activeSubjectId);
+      const preferredSubject =
+        snapshot.subjects.find((s) => !s.isDemo) ?? snapshot.subjects[0];
+
+      if (preferredSubject && (!currentSubject || currentSubject.isDemo)) {
+        const firstGrade = snapshot.grades.find((g) => g.subjectId === preferredSubject.id);
+        await storage.saveProfilePatch(state.profile.id, {
+          activeSubjectId: preferredSubject.id,
+          activeGradeId: firstGrade?.id,
+        });
+      }
+
+      await refresh();
+      return {
+        subjectsCount: snapshot.subjects.length,
+        lessonsCount: snapshot.lessons.length,
+        questionsCount: snapshot.questions.length,
+      };
+    },
+    [refresh, state.profile.activeSubjectId, state.profile.id, state.subjects]
+  );
+
   const resetToDemoCurriculum = useCallback(async () => {
     await storage.importCurriculum(INITIAL_DEMO_CURRICULUM, 'replace');
     await storage.saveProfile({
@@ -404,6 +450,8 @@ export function useAppState() {
     state,
     loading,
     error,
+    autoSyncedCurriculum,
+    dismissAutoSyncedNotice,
     refresh,
     saveSubject,
     deleteSubject,
@@ -431,6 +479,7 @@ export function useAppState() {
     exportFullBackupJson,
     importFullBackupJson,
     exportPreseedJson,
+    importStudentCurriculum,
     resetToDemoCurriculum,
     resetProgressOnly,
   };

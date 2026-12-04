@@ -299,6 +299,7 @@ export interface AppSettings {
   adminSecurity?: AdminSecurityConfig;
   deviceId?: string;
   activatedDeviceTokens?: string[];
+  lastPreseedSyncAt?: number;
 }
 
 export interface CurriculumSnapshot {

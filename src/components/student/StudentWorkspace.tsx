@@ -27,6 +27,8 @@ import {
   Target,
   TrendingUp,
   Type,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   ACHIEVEMENT_CATALOG,
@@ -57,6 +59,8 @@ export type StudentTab = 'home' | 'lessons' | 'challenges' | 'reports' | 'achiev
 interface StudentWorkspaceProps {
   state: FullAppState;
   activeTab: StudentTab;
+  autoSyncedCurriculum?: boolean;
+  onDismissAutoSyncedNotice?: () => void;
   onChangeTab: (tab: StudentTab) => void;
   onUpdateSelection: (patch: {
     activeSubjectId?: string;
@@ -75,6 +79,9 @@ interface StudentWorkspaceProps {
     subjectId?: string;
     details: QuestionAttemptDetail[];
   }) => Promise<{ newlyUnlocked: UnlockedAchievement[]; accuracyPercent: number; earnedPoints: number }>;
+  onImportStudentCurriculum: (
+    raw: unknown
+  ) => Promise<{ subjectsCount: number; lessonsCount: number; questionsCount: number }>;
 }
 
 const BADGE_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
@@ -90,6 +97,8 @@ const BADGE_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>
 export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
   state,
   activeTab,
+  autoSyncedCurriculum = false,
+  onDismissAutoSyncedNotice,
   onChangeTab,
   onUpdateSelection,
   onToggleSound,
@@ -97,7 +106,45 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
   onOpenWelcomeGate,
   onMarkLessonLearned,
   onCompleteQuiz,
+  onImportStudentCurriculum,
 }) => {
+  const curriculumImportInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [importNotice, setImportNotice] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [importingCurriculum, setImportingCurriculum] = useState(false);
+
+  const handleStudentCurriculumFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportingCurriculum(true);
+    try {
+      const text = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('تعذر قراءة الملف؛ تأكد من اختيار ملف منهج بصيغة JSON.');
+      }
+      const summary = await onImportStudentCurriculum(parsed);
+      soundEffects.playCorrect(state.settings.soundEnabled, state.settings.soundPack);
+      setImportNotice({
+        kind: 'success',
+        text: `تم استيراد الدروس بنجاح (${summary.subjectsCount} مواد، ${summary.lessonsCount} درساً، ${summary.questionsCount} سؤالاً) مع الحفاظ الكامل على نقاطك وتقدمك.`,
+      });
+    } catch (err) {
+      setImportNotice({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'تعذر استيراد ملف الدروس.',
+      });
+    } finally {
+      setImportingCurriculum(false);
+      if (curriculumImportInputRef.current) {
+        curriculumImportInputRef.current.value = '';
+      }
+    }
+  };
   const [studyingLessonId, setStudyingLessonId] = useState<string | null>(null);
   const [cardIndex, setCardIndex] = useState(0);
   const [readingFontScale, setReadingFontScale] = useState<ReadingFontScale>(
@@ -670,6 +717,59 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
 
   return (
     <div className="mx-auto max-w-6xl px-3 sm:px-4 py-5 sm:py-8 pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-12 space-y-6 sm:space-y-8">
+      <input
+        ref={curriculumImportInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handleStudentCurriculumFile}
+        className="hidden"
+      />
+
+      {autoSyncedCurriculum && !importNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-900"
+        >
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+            <span>
+              تم تحديث المواد والدروس تلقائياً بأحدث نسخة من المنصة مع الحفاظ الكامل على نقاطك وتقدمك.
+            </span>
+          </div>
+          {onDismissAutoSyncedNotice && (
+            <button
+              type="button"
+              onClick={onDismissAutoSyncedNotice}
+              aria-label="إغلاق الإشعار"
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-emerald-800 hover:bg-emerald-100 shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {importNotice && (
+        <div
+          role="status"
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs sm:text-sm font-semibold ${
+            importNotice.kind === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          <span>{importNotice.text}</span>
+          <button
+            type="button"
+            onClick={() => setImportNotice(null)}
+            aria-label="إغلاق الإشعار"
+            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-black/5 shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* HOME TAB */}
       {activeTab === 'home' && (
         <>
@@ -806,13 +906,24 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
                 <h2 className="font-display text-xl font-bold text-[#102D4B]">المواد والصفوف المتاحة</h2>
                 <p className="text-sm text-slate-500">اختر المادة والصف الدراسي للانتقال إلى وحداتها ودروسها.</p>
               </div>
-              <button
-                type="button"
-                onClick={() => onChangeTab('lessons')}
-                className="text-sm font-bold text-[#3287B8] hover:underline"
-              >
-                عرض جميع الوحدات والدروس
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={importingCurriculum}
+                  onClick={() => curriculumImportInputRef.current?.click()}
+                  className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-[#E3DFD3] bg-[#F6F5F0] px-3.5 py-2 text-xs font-bold text-[#102D4B] hover:border-[#3287B8] hover:bg-[#83D0D8]/15 transition-colors disabled:opacity-60"
+                >
+                  <Upload className="h-4 w-4 text-[#3287B8]" />
+                  <span>{importingCurriculum ? 'جاري استيراد الدروس...' : 'استيراد دروس من ملف'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeTab('lessons')}
+                  className="text-sm font-bold text-[#3287B8] hover:underline"
+                >
+                  عرض جميع الوحدات والدروس
+                </button>
+              </div>
             </div>
 
             {state.subjects.length === 0 ? (
@@ -906,7 +1017,7 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
               </h1>
             </div>
 
-            {/* Subject & Grade Filters */}
+            {/* Subject & Grade Filters + Student Import */}
             <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2.5">
               <select
                 value={activeSubject?.id ?? ''}
@@ -937,18 +1048,37 @@ export const StudentWorkspace: React.FC<StudentWorkspaceProps> = ({
                   </option>
                 ))}
               </select>
+
+              <button
+                type="button"
+                disabled={importingCurriculum}
+                onClick={() => curriculumImportInputRef.current?.click()}
+                className="min-h-[44px] w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-[#E3DFD3] bg-white px-3.5 py-2 text-xs sm:text-sm font-bold text-[#102D4B] hover:border-[#3287B8] hover:bg-[#83D0D8]/12 transition-colors disabled:opacity-60"
+              >
+                <Upload className="h-4 w-4 text-[#3287B8]" />
+                <span>{importingCurriculum ? 'جاري الاستيراد...' : 'استيراد دروس من ملف'}</span>
+              </button>
             </div>
           </div>
 
           {gradeUnits.length === 0 ? (
-            <div className="rounded-3xl border border-[#E3DFD3] bg-white p-10 text-center">
+            <div className="rounded-3xl border border-[#E3DFD3] bg-white p-10 text-center space-y-3">
               <Layers className="mx-auto h-10 w-10 text-slate-400" />
-              <h2 className="mt-3 font-display text-lg font-bold text-[#102D4B]">
+              <h2 className="font-display text-lg font-bold text-[#102D4B]">
                 لا توجد وحدات في هذا الصف بعد
               </h2>
-              <p className="mt-1 text-sm text-slate-600">
-                يمكن للمعلم إضافة وحدات ودروس جديدة بسهولة من لوحة إدارة المحتوى.
+              <p className="text-sm text-slate-600">
+                يمكنك استيراد ملف الدروس المرسل من المعلم مباشرة، أو إضافتها من لوحة إدارة المحتوى.
               </p>
+              <button
+                type="button"
+                disabled={importingCurriculum}
+                onClick={() => curriculumImportInputRef.current?.click()}
+                className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#3287B8] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#276E98] transition-colors disabled:opacity-60"
+              >
+                <Upload className="h-4 w-4" />
+                <span>استيراد دروس من ملف</span>
+              </button>
             </div>
           ) : (
             <div className="space-y-6">

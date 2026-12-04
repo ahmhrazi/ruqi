@@ -25,6 +25,8 @@ export default function App() {
     state,
     loading,
     error,
+    autoSyncedCurriculum,
+    dismissAutoSyncedNotice,
     saveSubject,
     deleteSubject,
     saveGrade,
@@ -51,6 +53,7 @@ export default function App() {
     exportFullBackupJson,
     importFullBackupJson,
     exportPreseedJson,
+    importStudentCurriculum,
     resetToDemoCurriculum,
     resetProgressOnly,
   } = useAppState();
@@ -541,6 +544,8 @@ export default function App() {
             key={state.profile.id}
             state={state}
             activeTab={studentTab}
+            autoSyncedCurriculum={autoSyncedCurriculum}
+            onDismissAutoSyncedNotice={dismissAutoSyncedNotice}
             onChangeTab={setStudentTab}
             onUpdateSelection={updateProfileSelection}
             onToggleSound={(enabled) => saveSettings({ soundEnabled: enabled })}
@@ -548,6 +553,7 @@ export default function App() {
             onOpenWelcomeGate={() => setGateView('profile_gate')}
             onMarkLessonLearned={markLessonLearned}
             onCompleteQuiz={completeQuizSession}
+            onImportStudentCurriculum={importStudentCurriculum}
           />
         )}
       </div>

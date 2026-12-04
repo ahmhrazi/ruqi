@@ -10,12 +10,22 @@ export interface BuiltInMediaAsset {
 }
 
 export function resolvePublicAsset(assetPath: string): string {
-  if (!assetPath || !assetPath.startsWith('/src/assets/')) {
+  if (!assetPath) {
     return assetPath;
+  }
+  const trimmed = assetPath.trim();
+  if (/^(javascript|vbscript):/i.test(trimmed) || /^data:text\/html/i.test(trimmed)) {
+    return '';
+  }
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return trimmed;
   }
   const base = (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/';
   const normalizedBase = base.endsWith('/') ? base.slice(0, -1) : base;
-  return normalizedBase ? `${normalizedBase}${assetPath}` : assetPath;
+  if (normalizedBase && !trimmed.startsWith(`${normalizedBase}/`)) {
+    return `${normalizedBase}${trimmed}`;
+  }
+  return trimmed;
 }
 
 export const BUILT_IN_MEDIA_ASSETS: BuiltInMediaAsset[] = [

@@ -985,7 +985,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 <input
                   ref={curriculumFileRef}
                   type="file"
-                  accept="application/json"
+                  accept=".json,application/json"
                   onChange={handleImportCurriculumFile}
                   className="hidden"
                 />
@@ -1027,7 +1027,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <input
                       ref={backupFileRef}
                       type="file"
-                      accept="application/json"
+                      accept=".json,application/json"
                       onChange={handleImportBackupFile}
                       className="hidden"
                     />

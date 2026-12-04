@@ -1353,6 +1353,168 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
       expect(newCodeAttemptC.reason).toBe('device_activation_required');
     }
   });
+
+  it('auto-syncs newer ruqi-seed.json for returning students without erasing points/progress and extracts student-safe curriculum files', async () => {
+    const { resolvePublicAsset } = await import('../core/media');
+    const { DEFAULT_APP_SETTINGS, PRESET_OWNER_SECURITY } = await import('../core/storage');
+
+    // Reset DB to simulate a returning student who already has demo curriculum & earned points
+    await storage.importCurriculum(INITIAL_DEMO_CURRICULUM, 'replace');
+    await storage.saveSettings({
+      ...DEFAULT_APP_SETTINGS,
+      adminSecurity: PRESET_OWNER_SECURITY,
+    });
+    await storage.saveProfile({
+      ...DEFAULT_STUDENT_PROFILE,
+      name: 'مريم',
+      totalPoints: 120,
+      currentStreakDays: 4,
+    });
+    await storage.saveLessonProgress(
+      {
+        lessonId: 'lesson_demo_sources',
+        learningCompleted: true,
+        attemptsCount: 2,
+        bestScorePercent: 100,
+        lastScorePercent: 100,
+        masteryLevel: 100,
+        lastStudiedAt: 1764500000000,
+      },
+      'default'
+    );
+
+    const t1 = 1764800000000;
+    const preseedV1 = {
+      schemaVersion: 1,
+      kind: 'ruqi_preseed' as const,
+      exportedAt: t1,
+      curriculum: {
+        schemaVersion: 1,
+        exportedAt: t1,
+        subjects: [
+          {
+            id: 'subj_science_new',
+            name: 'العلوم',
+            description: 'منهج العلوم الجديد',
+            accentColor: '#3287B8',
+            iconName: 'BookOpen',
+            order: 1,
+            createdAt: t1,
+            updatedAt: t1,
+          },
+        ],
+        grades: [
+          {
+            id: 'grade_5_sci',
+            subjectId: 'subj_science_new',
+            name: 'الصف الخامس',
+            description: '',
+            order: 0,
+            createdAt: t1,
+            updatedAt: t1,
+          },
+        ],
+        units: [
+          {
+            id: 'unit_sci_1',
+            gradeId: 'grade_5_sci',
+            title: 'الطاقة والحركة',
+            description: '',
+            order: 0,
+            createdAt: t1,
+            updatedAt: t1,
+          },
+        ],
+        lessons: [
+          {
+            id: 'lesson_sci_1',
+            unitId: 'unit_sci_1',
+            title: 'مصادر الطاقة',
+            summary: 'درس مضاف عبر التحديث التلقائي',
+            order: 0,
+            estimatedMinutes: 5,
+            learningCards: [],
+            createdAt: t1,
+            updatedAt: t1,
+          },
+        ],
+        questions: [],
+      },
+      adminSecurity: {
+        ...PRESET_OWNER_SECURITY,
+        ownerPasscodeHash: 'pbkdf2:should_not_overwrite_local_security',
+      },
+    };
+
+    // First sync applies new curriculum on returning student's DB while preserving points & security
+    expect(await storage.syncFromPreseedIfNewer(preseedV1)).toBe(true);
+    const afterV1 = await storage.loadAll();
+    expect(afterV1.subjects.some((s) => s.id === 'subj_science_new')).toBe(true);
+    expect(afterV1.lessons.some((l) => l.id === 'lesson_sci_1')).toBe(true);
+    expect(afterV1.profile.totalPoints).toBe(120);
+    expect(afterV1.lessonProgress).toHaveLength(1);
+    expect(afterV1.settings.lastPreseedSyncAt).toBe(t1);
+    expect(afterV1.settings.adminSecurity?.ownerPasscodeHash).toBe(
+      PRESET_OWNER_SECURITY.ownerPasscodeHash
+    );
+
+    // Same timestamp skips redundant sync
+    expect(await storage.syncFromPreseedIfNewer(preseedV1)).toBe(false);
+
+    // Newer timestamp T2 applies incremental update
+    const t2 = t1 + 60_000;
+    const preseedV2 = {
+      ...preseedV1,
+      exportedAt: t2,
+      curriculum: {
+        ...preseedV1.curriculum,
+        exportedAt: t2,
+        lessons: [
+          ...preseedV1.curriculum.lessons,
+          {
+            id: 'lesson_sci_2',
+            unitId: 'unit_sci_1',
+            title: 'أشكال الطاقة',
+            summary: 'الدرس الثاني',
+            order: 1,
+            estimatedMinutes: 6,
+            learningCards: [],
+            createdAt: t2,
+            updatedAt: t2,
+          },
+        ],
+      },
+    };
+    expect(await storage.syncFromPreseedIfNewer(preseedV2)).toBe(true);
+    const afterV2 = await storage.loadAll();
+    expect(afterV2.lessons.some((l) => l.id === 'lesson_sci_2')).toBe(true);
+    expect(afterV2.profile.totalPoints).toBe(120);
+
+    // Student-safe JSON extractor supports both curriculum snapshots & preseed bundles, rejects backups
+    const extractedFromSnapshot = storage.extractStudentCurriculumSnapshot(preseedV2.curriculum);
+    expect(extractedFromSnapshot.lessons).toHaveLength(2);
+
+    const extractedFromPreseed = storage.extractStudentCurriculumSnapshot(preseedV2);
+    expect(extractedFromPreseed.lessons).toHaveLength(2);
+
+    const backup = await storage.exportFullBackup();
+    expect(() => storage.extractStudentCurriculumSnapshot(backup)).toThrow();
+    expect(() =>
+      storage.extractStudentCurriculumSnapshot({
+        schemaVersion: 1,
+        exportedAt: t2,
+        subjects: [],
+        grades: [],
+        units: [],
+        lessons: [],
+        questions: [],
+      })
+    ).toThrow();
+
+    // Asset resolver handles /ruqi-seed.json cleanly and rejects unsafe schemes
+    expect(resolvePublicAsset('/ruqi-seed.json')).toContain('ruqi-seed.json');
+    expect(resolvePublicAsset('javascript:alert(1)')).toBe('');
+  });
 });
 
 
