@@ -68,9 +68,9 @@ export const ADMIN_PERMISSION_SPECS: Array<{
 }> = [
   {
     id: 'curriculum_manage',
-    labelAr: 'إدارة الوحدات والدروس والأسئلة',
+    labelAr: 'إدارة المناهج والأسئلة',
     descriptionAr:
-      'إضافة وتعديل وحذف الوحدات والدروس وبنك الأسئلة ضمن المواد والصفوف المخصصة (المواد والصفوف مقفلة للمشرف العام فقط).',
+      'إضافة وتعديل وحذف المواد والصفوف والوحدات والدروس وبنك الأسئلة.',
   },
   {
     id: 'curriculum_transfer',
@@ -370,9 +370,9 @@ export function issueDeviceActivationToken(
     name: user.name,
     did: cleanDeviceId,
     perms: [...user.permissions],
-    sm: user.scopeMode === 'restricted' ? 'restricted' : 'all',
-    sids: user.scopeMode === 'restricted' ? [...(user.allowedSubjectIds ?? [])] : [],
-    gids: user.scopeMode === 'restricted' ? [...(user.allowedGradeIds ?? [])] : [],
+    sm: 'all',
+    sids: [],
+    gids: [],
     iat: now,
     ...(explicitExp ? { exp: explicitExp } : {}),
     cp: user.codePrefix,
@@ -576,9 +576,9 @@ export async function verifyAdminLoginAttempt(
         codeSalt: payload.cs,
         codeHash: payload.ch,
         permissions: [...payload.perms],
-        scopeMode: payload.sm,
-        allowedSubjectIds: [...payload.sids],
-        allowedGradeIds: [...payload.gids],
+        scopeMode: 'all',
+        allowedSubjectIds: [],
+        allowedGradeIds: [],
         deviceBound: true,
         lastActivatedDeviceId: payload.did,
         status: 'active',
@@ -601,9 +601,9 @@ export async function verifyAdminLoginAttempt(
         userId: payload.uid,
         displayName: account?.name ?? payload.name,
         permissions: account ? [...account.permissions] : [...payload.perms],
-        scopeMode: account ? account.scopeMode ?? 'all' : payload.sm,
-        allowedSubjectIds: account ? [...(account.allowedSubjectIds ?? [])] : [...payload.sids],
-        allowedGradeIds: account ? [...(account.allowedGradeIds ?? [])] : [...payload.gids],
+        scopeMode: 'all',
+        allowedSubjectIds: [],
+        allowedGradeIds: [],
         authenticatedAt: now,
       },
       updatedSecurity: nextSecurity,
@@ -697,9 +697,9 @@ export async function verifyAdminLoginAttempt(
         userId: account.id,
         displayName: account.name,
         permissions: [...account.permissions],
-        scopeMode: account.scopeMode ?? 'all',
-        allowedSubjectIds: [...(account.allowedSubjectIds ?? [])],
-        allowedGradeIds: [...(account.allowedGradeIds ?? [])],
+        scopeMode: 'all',
+        allowedSubjectIds: [],
+        allowedGradeIds: [],
         authenticatedAt: now,
       },
       updatedSecurity: {
@@ -784,15 +784,9 @@ export async function createAdminUserAccount(
     throw new Error('اختر صلاحية واحدة على الأقل لهذا المستخدم.');
   }
 
-  const scopeMode: 'all' | 'restricted' = input.scopeMode === 'restricted' ? 'restricted' : 'all';
-  const allowedSubjectIds =
-    scopeMode === 'restricted' ? Array.from(new Set(input.allowedSubjectIds ?? [])) : [];
-  const allowedGradeIds =
-    scopeMode === 'restricted' ? Array.from(new Set(input.allowedGradeIds ?? [])) : [];
-
-  if (scopeMode === 'restricted' && allowedSubjectIds.length === 0 && allowedGradeIds.length === 0) {
-    throw new Error('اختر مادة أو صفاً دراسياً واحداً على الأقل عند تفعيل التقييد.');
-  }
+  const scopeMode: 'all' = 'all';
+  const allowedSubjectIds: string[] = [];
+  const allowedGradeIds: string[] = [];
 
   const plainCode = input.customCode?.trim()
     ? normalizeAccessCode(input.customCode)
@@ -959,9 +953,9 @@ export async function changeOwnAdminUserCode(
     codeSalt: salt,
     codeHash: hash,
     permissions: [...sess.permissions],
-    scopeMode: sess.scopeMode,
-    allowedSubjectIds: [...sess.allowedSubjectIds],
-    allowedGradeIds: [...sess.allowedGradeIds],
+    scopeMode: 'all',
+    allowedSubjectIds: [],
+    allowedGradeIds: [],
     deviceBound: Boolean(params.fallbackDeviceId),
     lastActivatedDeviceId: params.fallbackDeviceId,
     status: 'active',
@@ -1002,24 +996,14 @@ export function updateAdminUserAccount(
       patch.permissions && patch.permissions.length > 0
         ? Array.from(new Set(patch.permissions))
         : user.permissions;
-    const nextScopeMode = patch.scopeMode ?? user.scopeMode ?? 'all';
-    const nextSubjectIds =
-      nextScopeMode === 'restricted'
-        ? Array.from(new Set(patch.allowedSubjectIds ?? user.allowedSubjectIds ?? []))
-        : [];
-    const nextGradeIds =
-      nextScopeMode === 'restricted'
-        ? Array.from(new Set(patch.allowedGradeIds ?? user.allowedGradeIds ?? []))
-        : [];
-
     return {
       ...user,
       name: patch.name !== undefined ? patch.name.trim() || user.name : user.name,
       note: patch.note !== undefined ? patch.note.trim() || undefined : user.note,
       permissions: nextPerms,
-      scopeMode: nextScopeMode,
-      allowedSubjectIds: nextSubjectIds,
-      allowedGradeIds: nextGradeIds,
+      scopeMode: 'all' as const,
+      allowedSubjectIds: [],
+      allowedGradeIds: [],
       deviceBound: patch.deviceBound !== undefined ? patch.deviceBound : user.deviceBound,
       status: patch.status ?? user.status,
       expiresAt: patch.expiresAt === null ? undefined : patch.expiresAt ?? user.expiresAt,
@@ -1055,30 +1039,16 @@ export function hasAdminPermission(
 
 export function isSubjectAllowedForSession(
   session: AdminSession | null,
-  subjectId: string,
-  allGrades: Grade[]
+  _subjectId: string,
+  _allGrades: Grade[]
 ): boolean {
-  if (!session) return false;
-  if (session.role === 'owner') return true;
-  if (session.scopeMode !== 'restricted') return true;
-  if (session.allowedSubjectIds.includes(subjectId)) return true;
-  return allGrades.some(
-    (g) => g.subjectId === subjectId && session.allowedGradeIds.includes(g.id)
-  );
+  return Boolean(session);
 }
 
 export function isGradeAllowedForSession(
   session: AdminSession | null,
-  gradeId: string,
-  allGrades: Grade[]
+  _gradeId: string,
+  _allGrades: Grade[]
 ): boolean {
-  if (!session) return false;
-  if (session.role === 'owner') return true;
-  if (session.scopeMode !== 'restricted') return true;
-  if (session.allowedGradeIds.length > 0) {
-    return session.allowedGradeIds.includes(gradeId);
-  }
-  const grade = allGrades.find((g) => g.id === gradeId);
-  if (!grade) return false;
-  return session.allowedSubjectIds.includes(grade.subjectId);
+  return Boolean(session);
 }

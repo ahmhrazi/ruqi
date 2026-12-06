@@ -911,7 +911,7 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
     void STORES;
   });
 
-  it('restricts delegated admin accounts to specific Subjects & Grades and exports filtered ruqi-seed bundles', async () => {
+  it('grants delegated admin accounts unrestricted access across all Subjects & Grades and exports full ruqi-seed bundles', async () => {
     const {
       claimOwnerPasscode,
       createAdminUserAccount,
@@ -1035,24 +1035,9 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
       confirmPasscode: 'Owner#Master99',
     });
 
-    // Restricted account with empty subjects & grades must fail
-    await expect(
-      createAdminUserAccount(ownerSec, {
-        name: 'معلم بدون نطاق',
-        permissions: ['curriculum_manage'],
-        scopeMode: 'restricted',
-        allowedSubjectIds: [],
-        allowedGradeIds: [],
-      })
-    ).rejects.toThrow();
-
-    // Assign Teacher Ali ONLY to Quran Grades 4 & 5 (NOT Grade 6, NOT Math)
     const ali = await createAdminUserAccount(ownerSec, {
       name: 'المعلم علي',
       permissions: ['curriculum_manage'],
-      scopeMode: 'restricted',
-      allowedSubjectIds: ['subj_quran'],
-      allowedGradeIds: ['g4_quran', 'g5_quran'],
     });
     await storage.saveSettingsPatch({ adminSecurity: ali.updatedSecurity });
 
@@ -1060,36 +1045,44 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
     const aliAuth = await verifyAdminAccessCode(ali.updatedSecurity, ali.plainCode);
     expect(aliAuth?.session.role).toBe('admin_user');
     if (aliAuth?.session.role === 'admin_user') {
-      expect(aliAuth.session.scopeMode).toBe('restricted');
-      expect(aliAuth.session.allowedGradeIds).toEqual(['g4_quran', 'g5_quran']);
+      expect(aliAuth.session.scopeMode).toBe('all');
+      expect(aliAuth.session.allowedGradeIds).toEqual([]);
     }
 
     expect(isSubjectAllowedForSession(aliAuth!.session, 'subj_quran', allBefore.grades)).toBe(true);
-    expect(isSubjectAllowedForSession(aliAuth!.session, 'subj_math', allBefore.grades)).toBe(false);
+    expect(isSubjectAllowedForSession(aliAuth!.session, 'subj_math', allBefore.grades)).toBe(true);
     expect(isGradeAllowedForSession(aliAuth!.session, 'g4_quran', allBefore.grades)).toBe(true);
-    expect(isGradeAllowedForSession(aliAuth!.session, 'g5_quran', allBefore.grades)).toBe(true);
-    expect(isGradeAllowedForSession(aliAuth!.session, 'g6_quran', allBefore.grades)).toBe(false);
-    expect(isGradeAllowedForSession(aliAuth!.session, 'g4_math', allBefore.grades)).toBe(false);
+    expect(isGradeAllowedForSession(aliAuth!.session, 'g6_quran', allBefore.grades)).toBe(true);
+    expect(isGradeAllowedForSession(aliAuth!.session, 'g4_math', allBefore.grades)).toBe(true);
 
-    // Export Teacher Ali's ruqi-seed.json: only Quran + Grades 4 & 5 should be included
+    // Even a legacy stored user with scopeMode: 'restricted' logs in unrestricted now
+    const legacySec = {
+      ...ali.updatedSecurity,
+      adminUsers: ali.updatedSecurity.adminUsers.map((u) => ({
+        ...u,
+        scopeMode: 'restricted' as const,
+        allowedSubjectIds: ['subj_quran'],
+        allowedGradeIds: ['g4_quran'],
+      })),
+    };
+    const legacyLogin = await verifyAdminAccessCode(legacySec, ali.plainCode);
+    expect(legacyLogin?.session.role).toBe('admin_user');
+    if (legacyLogin?.session.role === 'admin_user') {
+      expect(legacyLogin.session.scopeMode).toBe('all');
+    }
+
+    // Export ruqi-seed.json: all subjects and grades are included without restriction
     const aliSeed = await storage.exportPreseedBundle({ targetUserId: ali.account.id });
-    expect(aliSeed.curriculum.subjects.map((s) => s.id)).toEqual(['subj_quran']);
-    expect(aliSeed.curriculum.grades.map((g) => g.id)).toEqual(['g4_quran', 'g5_quran']);
-    expect(aliSeed.curriculum.units.map((u) => u.id)).toEqual(['u_q4', 'u_q5']);
-    expect(aliSeed.curriculum.lessons.map((l) => l.id)).toEqual(['l_q4']);
-    expect(aliSeed.curriculum.questions.map((q) => q.id)).toEqual(['q_q4']);
-
-    // Simulate Teacher Ali's fresh device receiving only that bundle
-    await storage.importCurriculum(
-      { schemaVersion: 1, exportedAt: now, subjects: [], grades: [], units: [], lessons: [], questions: [] },
-      'replace'
-    );
-    await storage.saveSettings({ ...DEFAULT_APP_SETTINGS, adminSecurity: undefined });
-
-    expect(await storage.seedFromPreseedIfEmpty(aliSeed)).toBe(true);
-    const aliDeviceState = await storage.loadAll();
-    expect(aliDeviceState.subjects.map((s) => s.id)).toEqual(['subj_quran']);
-    expect(aliDeviceState.grades.map((g) => g.id)).toEqual(['g4_quran', 'g5_quran']);
+    expect(aliSeed.curriculum.subjects.map((s) => s.id).sort()).toEqual(['subj_math', 'subj_quran']);
+    expect(aliSeed.curriculum.grades.map((g) => g.id).sort()).toEqual([
+      'g4_math',
+      'g4_quran',
+      'g5_quran',
+      'g6_quran',
+    ]);
+    expect(aliSeed.curriculum.units.map((u) => u.id).sort()).toEqual(['u_m4', 'u_q4', 'u_q5', 'u_q6']);
+    expect(aliSeed.curriculum.lessons.map((l) => l.id).sort()).toEqual(['l_m4', 'l_q4', 'l_q6']);
+    expect(aliSeed.curriculum.questions.map((q) => q.id).sort()).toEqual(['q_q4', 'q_q6']);
   });
 
   it('enforces Ed25519 device-bound activation, strips private signing key from ruqi-seed, and rejects copied devices/tampered tokens', async () => {
@@ -1115,9 +1108,6 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
     const ali = await createAdminUserAccount(ownerSec, {
       name: 'المعلم علي',
       permissions: ['curriculum_manage'],
-      scopeMode: 'restricted',
-      allowedSubjectIds: ['subj_history_demo'],
-      allowedGradeIds: ['grade_5_history'],
       deviceBound: true,
     });
     await storage.saveSettingsPatch({ adminSecurity: ali.updatedSecurity });
@@ -1347,9 +1337,6 @@ describe('Phase 3: Admin Lock, Owner Claim & Scoped Admin Codes', () => {
     const teacher = await createAdminUserAccount(ownerUnlock.updatedSecurity, {
       name: 'أ. خالد',
       permissions: ['curriculum_manage'],
-      scopeMode: 'restricted',
-      allowedSubjectIds: ['subj_quran'],
-      allowedGradeIds: ['g4_quran'],
       deviceBound: true,
     });
     const deviceB = 'RQ-DEV-REM2-9988';

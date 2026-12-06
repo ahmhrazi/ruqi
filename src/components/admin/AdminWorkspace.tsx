@@ -30,8 +30,6 @@ import {
 import {
   ensureOwnerSigningKeys,
   hasAdminPermission,
-  isGradeAllowedForSession,
-  isSubjectAllowedForSession,
 } from '../../core/adminAuth';
 import { getQuestionTypeSpec } from '../../core/questionRegistry';
 import { SOUND_PACKS, soundEffects } from '../../core/sound';
@@ -183,13 +181,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const backupFileRef = useRef<HTMLInputElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
-  const isOwner = session.role === 'owner';
+  const canManageCurriculum = hasAdminPermission(session, 'curriculum_manage');
 
-  // Keep selections valid and scoped to the signed-in admin session
-  const visibleSubjects = useMemo(
-    () => state.subjects.filter((s) => isSubjectAllowedForSession(session, s.id, state.grades)),
-    [session, state.grades, state.subjects]
-  );
+  const visibleSubjects = state.subjects;
 
   const currentSubject = useMemo(
     () => visibleSubjects.find((s) => s.id === selectedSubjectId) ?? visibleSubjects[0],
@@ -198,14 +192,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const gradesForSubject = useMemo(
     () =>
-      currentSubject
-        ? state.grades.filter(
-            (g) =>
-              g.subjectId === currentSubject.id &&
-              isGradeAllowedForSession(session, g.id, state.grades)
-          )
-        : [],
-    [currentSubject, session, state.grades]
+      currentSubject ? state.grades.filter((g) => g.subjectId === currentSubject.id) : [],
+    [currentSubject, state.grades]
   );
 
   const currentGrade = useMemo(
@@ -348,11 +336,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             <p className="text-xs font-semibold text-slate-500">
               {session.role === 'owner'
                 ? `المشرف العام: ${session.displayName} · صلاحية كاملة`
-                : `مستخدم إداري: ${session.displayName} · ${
-                    session.scopeMode === 'restricted'
-                      ? 'صلاحية مقيدة بمواد وصفوف محددة'
-                      : 'المواد والصفوف مقفلة للمشرف العام'
-                  }`}
+                : `مستخدم إداري: ${session.displayName} · صلاحية إدارة المناهج وإضافة المواد`}
             </p>
             <h1 className="mt-1 font-display text-xl sm:text-2xl font-bold text-slate-900">
               لوحة إدارة المحتوى التعليمي
@@ -411,18 +395,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Column 1: Subjects & Grades */}
             <div className="lg:col-span-3 space-y-5">
-              {!isOwner && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 leading-relaxed flex items-start gap-2">
-                  <Lock className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" />
-                  <span>المواد والصفوف مهيأة ومقفلة من المشرف العام. يمكنك إدارة الوحدات والدروس والأسئلة داخل نطاقك المخصص فقط.</span>
-                </div>
-              )}
-
               {/* Subjects Panel */}
               <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-sm font-bold text-slate-900">1. المواد الدراسية</h2>
-                  {isOwner && (
+                  {canManageCurriculum && (
                     <button
                       type="button"
                       onClick={() =>
@@ -443,9 +420,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
                 {visibleSubjects.length === 0 ? (
                   <p className="text-xs text-slate-500 py-1">
-                    {isOwner
-                      ? 'لا توجد مواد دراسية بعد. أضف أول مادة للبدء.'
-                      : 'لا توجد مواد أو صفوف مخصصة لحسابك حالياً.'}
+                    لا توجد مواد دراسية بعد. أضف أول مادة للبدء.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
@@ -467,7 +442,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           >
                             {subj.name} {subj.isDemo ? '(تجريبي)' : ''}
                           </button>
-                          {isOwner && (
+                          {canManageCurriculum && (
                             <div className="flex items-center gap-0.5 shrink-0">
                               <button
                                 type="button"
@@ -517,7 +492,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3">
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-sm font-bold text-slate-900">2. الصفوف الدراسية</h2>
-                  {isOwner && (
+                  {canManageCurriculum && (
                     <button
                       type="button"
                       disabled={!currentSubject}
@@ -539,9 +514,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
                 {gradesForSubject.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    {isOwner
-                      ? 'أضف صفاً دراسياً لهذه المادة.'
-                      : 'لا توجد صفوف مخصصة لحسابك ضمن هذه المادة.'}
+                    أضف صفاً دراسياً لهذه المادة.
                   </p>
                 ) : (
                   <div className="space-y-1.5">
@@ -563,7 +536,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           >
                             {grade.name}
                           </button>
-                          {isOwner && (
+                          {canManageCurriculum && (
                             <div className="flex items-center gap-0.5 shrink-0">
                               <button
                                 type="button"
@@ -1473,8 +1446,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         {section === 'permissions' && session.role === 'owner' && state.settings.adminSecurity && (
           <AdminAccessManager
             security={state.settings.adminSecurity}
-            subjects={state.subjects}
-            grades={state.grades}
             onSaveSecurity={(updatedSecurity) =>
               actions.saveSettings({ adminSecurity: updatedSecurity })
             }

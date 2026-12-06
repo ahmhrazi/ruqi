@@ -1064,41 +1064,7 @@ export const storage = {
       throw new Error('المستخدم الإداري المحدد غير موجود.');
     }
 
-    let scopedCurriculum = curriculum;
-    const targetUser = targetId ? filteredUsers[0] : undefined;
-    if (targetUser && targetUser.scopeMode === 'restricted') {
-      const explicitGrades = new Set(targetUser.allowedGradeIds ?? []);
-      const explicitSubjects = new Set(targetUser.allowedSubjectIds ?? []);
-
-      const allowedGradeIds = new Set<string>(
-        explicitGrades.size > 0
-          ? curriculum.grades.filter((g) => explicitGrades.has(g.id)).map((g) => g.id)
-          : curriculum.grades.filter((g) => explicitSubjects.has(g.subjectId)).map((g) => g.id)
-      );
-      const allowedSubjectIds = new Set<string>([
-        ...explicitSubjects,
-        ...curriculum.grades.filter((g) => allowedGradeIds.has(g.id)).map((g) => g.subjectId),
-      ]);
-
-      const scopedSubjects = curriculum.subjects.filter((s) => allowedSubjectIds.has(s.id));
-      const scopedGrades = curriculum.grades.filter((g) => allowedGradeIds.has(g.id));
-      const scopedUnits = curriculum.units.filter((u) => allowedGradeIds.has(u.gradeId));
-      const allowedUnitIds = new Set(scopedUnits.map((u) => u.id));
-      const scopedLessons = curriculum.lessons.filter((l) => allowedUnitIds.has(l.unitId));
-      const allowedLessonIds = new Set(scopedLessons.map((l) => l.id));
-      const scopedQuestions = curriculum.questions.filter((q) =>
-        allowedLessonIds.has(q.lessonId)
-      );
-
-      scopedCurriculum = {
-        ...curriculum,
-        subjects: scopedSubjects,
-        grades: scopedGrades,
-        units: scopedUnits,
-        lessons: scopedLessons,
-        questions: scopedQuestions,
-      };
-    }
+    const scopedCurriculum = curriculum;
 
     const sanitizedUsers = filteredUsers.map((u) => ({
       ...u,

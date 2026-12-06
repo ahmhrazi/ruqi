@@ -33,16 +33,12 @@ import type {
   AdminPermission,
   AdminSecurityConfig,
   AdminUserAccount,
-  Grade,
   PreseedBundle,
-  Subject,
 } from '../../core/types';
 import { ConfirmDialog } from '../common/ConfirmDialog';
 
 interface AdminAccessManagerProps {
   security: AdminSecurityConfig;
-  subjects: Subject[];
-  grades: Grade[];
   onSaveSecurity: (updated: AdminSecurityConfig) => Promise<void>;
   onExportPreseed: (targetUserId?: string) => Promise<PreseedBundle>;
   onNotify: (kind: 'success' | 'error', text: string) => void;
@@ -57,8 +53,6 @@ const EXPIRY_OPTIONS: Array<{ value: number; label: string }> = [
 
 export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
   security,
-  subjects,
-  grades,
   onSaveSecurity,
   onExportPreseed,
   onNotify,
@@ -67,15 +61,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
   const [name, setName] = useState('');
   const [note, setNote] = useState('');
   const [permissions, setPermissions] = useState<AdminPermission[]>(['curriculum_manage']);
-  const [scopeMode, setScopeMode] = useState<'all' | 'restricted'>('restricted');
-  const [allowedSubjectIds, setAllowedSubjectIds] = useState<string[]>(
-    subjects[0] ? [subjects[0].id] : []
-  );
-  const [allowedGradeIds, setAllowedGradeIds] = useState<string[]>(
-    subjects[0]
-      ? grades.filter((g) => g.subjectId === subjects[0].id).map((g) => g.id)
-      : []
-  );
   const [deviceBound, setDeviceBound] = useState<boolean>(true);
   const [initialDeviceId, setInitialDeviceId] = useState('');
   const [expiresInDays, setExpiresInDays] = useState<number>(0);
@@ -109,9 +94,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
     name: string;
     note: string;
     permissions: AdminPermission[];
-    scopeMode: 'all' | 'restricted';
-    allowedSubjectIds: string[];
-    allowedGradeIds: string[];
     deviceBound: boolean;
   } | null>(null);
 
@@ -157,9 +139,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
         name,
         note,
         permissions,
-        scopeMode,
-        allowedSubjectIds,
-        allowedGradeIds,
         deviceBound,
         customCode: useCustomCode ? customCode : undefined,
         expiresInDays: expiresInDays > 0 ? expiresInDays : null,
@@ -272,21 +251,10 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
       onNotify('error', 'يجب إبقاء صلاحية واحدة على الأقل للمستخدم.');
       return;
     }
-    if (
-      editingUser.scopeMode === 'restricted' &&
-      editingUser.allowedSubjectIds.length === 0 &&
-      editingUser.allowedGradeIds.length === 0
-    ) {
-      onNotify('error', 'اختر مادة أو صفاً واحداً على الأقل عند تفعيل التقييد.');
-      return;
-    }
     const updated = updateAdminUserAccount(security, editingUser.id, {
       name: editingUser.name,
       note: editingUser.note,
       permissions: editingUser.permissions,
-      scopeMode: editingUser.scopeMode,
-      allowedSubjectIds: editingUser.allowedSubjectIds,
-      allowedGradeIds: editingUser.allowedGradeIds,
       deviceBound: editingUser.deviceBound,
     });
     await onSaveSecurity(updated);
@@ -349,182 +317,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
       hour: '2-digit',
       minute: '2-digit',
     }).format(ts);
-  };
-
-  const formatUserScope = (user: AdminUserAccount): string => {
-    if (user.scopeMode !== 'restricted') {
-      return 'جميع المواد والصفوف (المواد والصفوف مقفلة على المشرف العام)';
-    }
-    const gIds = new Set(user.allowedGradeIds ?? []);
-    const sIds = new Set(user.allowedSubjectIds ?? []);
-    const parts: string[] = [];
-    for (const subj of subjects) {
-      const subjGrades = grades.filter((g) => g.subjectId === subj.id && gIds.has(g.id));
-      if (subjGrades.length > 0) {
-        parts.push(`${subj.name} (${subjGrades.map((g) => g.name).join('، ')})`);
-      } else if (sIds.has(subj.id)) {
-        parts.push(subj.name);
-      }
-    }
-    return parts.length > 0 ? parts.join(' · ') : 'لم تُحدَّد مواد أو صفوف بعد';
-  };
-
-  const renderScopeSelector = (
-    currentMode: 'all' | 'restricted',
-    currentSubjectIds: string[],
-    currentGradeIds: string[],
-    onChange: (next: {
-      scopeMode: 'all' | 'restricted';
-      allowedSubjectIds: string[];
-      allowedGradeIds: string[];
-    }) => void
-  ) => {
-    const toggleSubject = (subj: Subject) => {
-      const subjGrades = grades.filter((g) => g.subjectId === subj.id).map((g) => g.id);
-      const isSelected =
-        currentSubjectIds.includes(subj.id) ||
-        subjGrades.some((gid) => currentGradeIds.includes(gid));
-
-      if (isSelected) {
-        onChange({
-          scopeMode: currentMode,
-          allowedSubjectIds: currentSubjectIds.filter((id) => id !== subj.id),
-          allowedGradeIds: currentGradeIds.filter((gid) => !subjGrades.includes(gid)),
-        });
-      } else {
-        onChange({
-          scopeMode: currentMode,
-          allowedSubjectIds: Array.from(new Set([...currentSubjectIds, subj.id])),
-          allowedGradeIds: Array.from(new Set([...currentGradeIds, ...subjGrades])),
-        });
-      }
-    };
-
-    const toggleGrade = (subj: Subject, grade: Grade) => {
-      const hasGrade = currentGradeIds.includes(grade.id);
-      const nextGradeIds = hasGrade
-        ? currentGradeIds.filter((id) => id !== grade.id)
-        : [...currentGradeIds, grade.id];
-      const remainingForSubj = grades.some(
-        (g) => g.subjectId === subj.id && nextGradeIds.includes(g.id)
-      );
-      const nextSubjectIds = remainingForSubj
-        ? Array.from(new Set([...currentSubjectIds, subj.id]))
-        : currentSubjectIds.filter((id) => id !== subj.id);
-
-      onChange({
-        scopeMode: currentMode,
-        allowedSubjectIds: nextSubjectIds,
-        allowedGradeIds: nextGradeIds,
-      });
-    };
-
-    return (
-      <div className="space-y-2.5 pt-1 border-t border-slate-100">
-        <label className="block text-xs font-bold text-slate-700">
-          تقييد المواد والصفوف لهذا المستخدم
-        </label>
-        <p className="text-[11px] text-slate-500 leading-relaxed">
-          لا يستطيع المستخدم الإداري إضافة أو تعديل المواد والصفوف نهائياً؛ يضيف فقط الوحدات والدروس والأسئلة ضمن النطاق المحدد له هنا.
-        </p>
-
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
-          <button
-            type="button"
-            onClick={() =>
-              onChange({
-                scopeMode: 'restricted',
-                allowedSubjectIds: currentSubjectIds,
-                allowedGradeIds: currentGradeIds,
-              })
-            }
-            className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors ${
-              currentMode === 'restricted'
-                ? 'bg-[#102D4B] text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            مواد وصفوف محددة
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              onChange({
-                scopeMode: 'all',
-                allowedSubjectIds: currentSubjectIds,
-                allowedGradeIds: currentGradeIds,
-              })
-            }
-            className={`min-h-[38px] rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors ${
-              currentMode === 'all'
-                ? 'bg-[#102D4B] text-white'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            كل المواد والصفوف
-          </button>
-        </div>
-
-        {currentMode === 'restricted' && (
-          <div className="max-h-56 overflow-y-auto space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
-            {subjects.length === 0 ? (
-              <p className="text-xs text-slate-500">
-                أضف المواد والصفوف من تبويب «شجرة المنهج» أولاً لتحديدها للمعلمين.
-              </p>
-            ) : (
-              subjects.map((subj) => {
-                const subjGrades = grades.filter((g) => g.subjectId === subj.id);
-                const subjChecked =
-                  currentSubjectIds.includes(subj.id) ||
-                  subjGrades.some((g) => currentGradeIds.includes(g.id));
-                return (
-                  <div
-                    key={subj.id}
-                    className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2"
-                  >
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={subjChecked}
-                        onChange={() => toggleSubject(subj)}
-                        className="h-4 w-4 accent-[#102D4B]"
-                      />
-                      <span className="text-xs font-bold text-slate-900">{subj.name}</span>
-                    </label>
-
-                    {subjGrades.length > 0 && (
-                      <div className="flex flex-wrap gap-2 pr-6">
-                        {subjGrades.map((grade) => {
-                          const gChecked = currentGradeIds.includes(grade.id);
-                          return (
-                            <label
-                              key={grade.id}
-                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs cursor-pointer ${
-                                gChecked
-                                  ? 'border-[#3287B8] bg-[#83D0D8]/15 font-bold text-[#102D4B]'
-                                  : 'border-slate-200 bg-slate-50 text-slate-600'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={gChecked}
-                                onChange={() => toggleGrade(subj, grade)}
-                                className="h-3.5 w-3.5 accent-[#3287B8]"
-                              />
-                              <span>{grade.name}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
-      </div>
-    );
   };
 
   return (
@@ -711,12 +503,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
             </div>
           </div>
 
-          {renderScopeSelector(scopeMode, allowedSubjectIds, allowedGradeIds, (next) => {
-            setScopeMode(next.scopeMode);
-            setAllowedSubjectIds(next.allowedSubjectIds);
-            setAllowedGradeIds(next.allowedGradeIds);
-          })}
-
           <label className="flex items-start gap-2.5 rounded-xl border border-[#3287B8]/30 bg-[#83D0D8]/10 p-3 cursor-pointer">
             <input
               type="checkbox"
@@ -898,11 +684,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
                             {permLabels}
                           </p>
 
-                          <p className="text-xs text-[#102D4B]">
-                            <span className="font-semibold">نطاق المواد والصفوف: </span>
-                            {formatUserScope(user)}
-                          </p>
-
                           <p className="text-xs text-slate-500 tabular-nums">
                             الرمز: <span dir="ltr" className="font-mono">{user.codePrefix}</span>
                             {' · '}
@@ -955,9 +736,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
                               name: user.name,
                               note: user.note ?? '',
                               permissions: [...user.permissions],
-                              scopeMode: user.scopeMode ?? 'all',
-                              allowedSubjectIds: [...(user.allowedSubjectIds ?? [])],
-                              allowedGradeIds: [...(user.allowedGradeIds ?? [])],
                               deviceBound: Boolean(user.deviceBound),
                             })
                           }
@@ -1158,19 +936,6 @@ export const AdminAccessManager: React.FC<AdminAccessManagerProps> = ({
                 );
               })}
             </div>
-
-            {renderScopeSelector(
-              editingUser.scopeMode,
-              editingUser.allowedSubjectIds,
-              editingUser.allowedGradeIds,
-              (next) =>
-                setEditingUser({
-                  ...editingUser,
-                  scopeMode: next.scopeMode,
-                  allowedSubjectIds: next.allowedSubjectIds,
-                  allowedGradeIds: next.allowedGradeIds,
-                })
-            )}
 
             <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 cursor-pointer">
               <input

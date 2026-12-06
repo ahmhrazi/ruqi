@@ -15,7 +15,6 @@ import { StudentTab, StudentWorkspace } from './components/student/StudentWorksp
 import {
   changeOwnAdminUserCode,
   hasAdminPermission,
-  isGradeAllowedForSession,
 } from './core/adminAuth';
 import type { AdminPermission, AdminSecurityConfig, AdminSession, AppSettings } from './core/types';
 import { useAppState } from './hooks/useAppState';
@@ -115,37 +114,6 @@ export default function App() {
     if (!hasAdminPermission(adminSession, perm)) {
       throw new Error('ليست لديك صلاحية لتنفيذ هذا الإجراء. راجع المشرف العام.');
     }
-  };
-
-  const assertGradeInScope = (gradeId: string) => {
-    const grade = state.grades.find((g) => g.id === gradeId);
-    if (!grade || !isGradeAllowedForSession(adminSession, gradeId, state.grades)) {
-      throw new Error('هذا الصف الدراسي خارج نطاق الصلاحيات المخصصة لحسابك.');
-    }
-  };
-
-  const assertUnitInScope = (unitId: string) => {
-    const unit = state.units.find((u) => u.id === unitId);
-    if (!unit) {
-      throw new Error('الوحدة الدراسية غير موجودة.');
-    }
-    assertGradeInScope(unit.gradeId);
-  };
-
-  const assertLessonInScope = (lessonId: string) => {
-    const lesson = state.lessons.find((l) => l.id === lessonId);
-    if (!lesson) {
-      throw new Error('الدرس غير موجود.');
-    }
-    assertUnitInScope(lesson.unitId);
-  };
-
-  const assertQuestionInScope = (questionId: string) => {
-    const question = state.questions.find((q) => q.id === questionId);
-    if (!question) {
-      throw new Error('السؤال غير موجود.');
-    }
-    assertLessonInScope(question.lessonId);
   };
 
   if (loading) {
@@ -340,72 +308,59 @@ export default function App() {
             onLockAdmin={lockAdminSession}
             actions={{
               saveSubject: async (input) => {
-                requireAdminPermission('owner_only');
+                requireAdminPermission('curriculum_manage');
                 return saveSubject(input);
               },
               deleteSubject: async (subjectId) => {
-                requireAdminPermission('owner_only');
+                requireAdminPermission('curriculum_manage');
                 return deleteSubject(subjectId);
               },
               saveGrade: async (input) => {
-                requireAdminPermission('owner_only');
+                requireAdminPermission('curriculum_manage');
                 return saveGrade(input);
               },
               deleteGrade: async (gradeId) => {
-                requireAdminPermission('owner_only');
+                requireAdminPermission('curriculum_manage');
                 return deleteGrade(gradeId);
               },
               saveUnit: async (input) => {
                 requireAdminPermission('curriculum_manage');
-                assertGradeInScope(input.gradeId);
-                if (input.id) assertUnitInScope(input.id);
                 return saveUnit(input);
               },
               reorderUnit: async (unitId, direction) => {
                 requireAdminPermission('curriculum_manage');
-                assertUnitInScope(unitId);
                 return reorderUnit(unitId, direction);
               },
               duplicateUnit: async (unitId) => {
                 requireAdminPermission('curriculum_manage');
-                assertUnitInScope(unitId);
                 return duplicateUnit(unitId);
               },
               deleteUnit: async (unitId) => {
                 requireAdminPermission('curriculum_manage');
-                assertUnitInScope(unitId);
                 return deleteUnit(unitId);
               },
               saveLesson: async (input) => {
                 requireAdminPermission('curriculum_manage');
-                assertUnitInScope(input.unitId);
-                if (input.id) assertLessonInScope(input.id);
                 return saveLesson(input);
               },
               reorderLesson: async (lessonId, direction) => {
                 requireAdminPermission('curriculum_manage');
-                assertLessonInScope(lessonId);
                 return reorderLesson(lessonId, direction);
               },
               duplicateLesson: async (lessonId) => {
                 requireAdminPermission('curriculum_manage');
-                assertLessonInScope(lessonId);
                 return duplicateLesson(lessonId);
               },
               deleteLesson: async (lessonId) => {
                 requireAdminPermission('curriculum_manage');
-                assertLessonInScope(lessonId);
                 return deleteLesson(lessonId);
               },
               saveQuestion: async (input) => {
                 requireAdminPermission('curriculum_manage');
-                assertLessonInScope(input.lessonId);
-                if (input.id) assertQuestionInScope(input.id);
                 return saveQuestion(input);
               },
               deleteQuestion: async (questionId) => {
                 requireAdminPermission('curriculum_manage');
-                assertQuestionInScope(questionId);
                 return deleteQuestion(questionId);
               },
               saveSettings: async (patch: Partial<AppSettings>) => {
@@ -419,85 +374,10 @@ export default function App() {
               },
               exportCurriculumJson: async () => {
                 requireAdminPermission('curriculum_transfer');
-                const snapshot = await exportCurriculumJson();
-                if (adminSession?.role !== 'owner' && adminSession?.scopeMode === 'restricted') {
-                  const allowedGradeIds = new Set(
-                    snapshot.grades
-                      .filter((g) => isGradeAllowedForSession(adminSession, g.id, snapshot.grades))
-                      .map((g) => g.id)
-                  );
-                  const allowedSubjectIds = new Set(
-                    snapshot.grades
-                      .filter((g) => allowedGradeIds.has(g.id))
-                      .map((g) => g.subjectId)
-                  );
-                  const units = snapshot.units.filter((u) => allowedGradeIds.has(u.gradeId));
-                  const allowedUnitIds = new Set(units.map((u) => u.id));
-                  const lessons = snapshot.lessons.filter((l) => allowedUnitIds.has(l.unitId));
-                  const allowedLessonIds = new Set(lessons.map((l) => l.id));
-                  return {
-                    ...snapshot,
-                    subjects: snapshot.subjects.filter((s) => allowedSubjectIds.has(s.id)),
-                    grades: snapshot.grades.filter((g) => allowedGradeIds.has(g.id)),
-                    units,
-                    lessons,
-                    questions: snapshot.questions.filter((q) => allowedLessonIds.has(q.lessonId)),
-                  };
-                }
-                return snapshot;
+                return exportCurriculumJson();
               },
               importCurriculumJson: async (snapshot, importMode) => {
                 requireAdminPermission('curriculum_transfer');
-                if (adminSession?.role !== 'owner') {
-                  const allowedGradeIds = new Set(
-                    state.grades
-                      .filter((g) => isGradeAllowedForSession(adminSession, g.id, state.grades))
-                      .map((g) => g.id)
-                  );
-                  const existingAllowedUnitIds = new Set(
-                    state.units.filter((u) => allowedGradeIds.has(u.gradeId)).map((u) => u.id)
-                  );
-                  const filteredUnits = snapshot.units.filter((u) => allowedGradeIds.has(u.gradeId));
-                  const allowedUnitIds = new Set([
-                    ...existingAllowedUnitIds,
-                    ...filteredUnits.map((u) => u.id),
-                  ]);
-                  const existingAllowedLessonIds = new Set(
-                    state.lessons.filter((l) => allowedUnitIds.has(l.unitId)).map((l) => l.id)
-                  );
-                  const filteredLessons = snapshot.lessons.filter((l) =>
-                    allowedUnitIds.has(l.unitId)
-                  );
-                  const allowedLessonIds = new Set([
-                    ...existingAllowedLessonIds,
-                    ...filteredLessons.map((l) => l.id),
-                  ]);
-                  const filteredQuestions = snapshot.questions.filter((q) =>
-                    allowedLessonIds.has(q.lessonId)
-                  );
-
-                  if (
-                    filteredUnits.length === 0 &&
-                    filteredLessons.length === 0 &&
-                    filteredQuestions.length === 0
-                  ) {
-                    throw new Error(
-                      'الملف لا يحتوي على وحدات أو دروس ضمن الصفوف المخصصة لحسابك (تعديل المواد والصفوف مقصور على المشرف العام).'
-                    );
-                  }
-
-                  return importCurriculumJson(
-                    {
-                      ...snapshot,
-                      subjects: [],
-                      grades: [],
-                      units: filteredUnits,
-                      lessons: filteredLessons,
-                      questions: filteredQuestions,
-                    },
-                    'merge'
-                  );
-                }
                 return importCurriculumJson(snapshot, importMode);
               },
               exportFullBackupJson: async () => {
