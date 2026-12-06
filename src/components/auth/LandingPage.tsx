@@ -340,10 +340,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="p-6 space-y-2 flex-1 flex flex-col justify-center">
                 <p className="text-xs font-semibold text-[#3287B8]">محتوى قابل للتوسع</p>
                 <h3 className="font-display text-xl font-bold text-[#102D4B]">
-                  تبدأ بالتاريخ وتتسع لكل مادة
+                  منهج جاهز يتسع لكل مادة
                 </h3>
                 <p className="text-sm leading-relaxed text-[#102D4B]/70">
-                  تبدأ الأكاديمية بوحدة تجريبية متكاملة لمادة التاريخ للصف الخامس، ويمكن للمعلم إضافة أي مادة وصف ووحدة جديدة خلال دقائق من لوحة الإدارة.
+                  تبدأ الأكاديمية بمنهج مادة الجغرافيا للصف الخامس (الجغرافية الإقتصادية في اليمن)، ويمكن للمعلم إضافة أي مادة وصف ووحدة جديدة خلال دقائق من لوحة الإدارة.
                 </p>
               </div>
             </article>

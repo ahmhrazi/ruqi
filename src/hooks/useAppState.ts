@@ -31,7 +31,7 @@ import type {
   Unit,
   UnlockedAchievement,
 } from '../core/types';
-import { INITIAL_DEMO_CURRICULUM } from '../data/initialCurriculum';
+import { INITIAL_CURRICULUM } from '../data/initialCurriculum';
 
 const EMPTY_STATE: FullAppState = {
   subjects: [],
@@ -95,7 +95,8 @@ export function useAppState() {
         } catch {
           // Optional ruqi-seed.json not present or invalid; fall back silently to demo seed
         }
-        await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
+        await storage.replaceLegacyDemoIfUntouched(INITIAL_CURRICULUM);
+        await storage.seedIfEmpty(INITIAL_CURRICULUM);
         const loaded = await storage.loadAll();
         if (active) {
           setState(loaded);
@@ -433,11 +434,11 @@ export function useAppState() {
   );
 
   const resetToDemoCurriculum = useCallback(async () => {
-    await storage.importCurriculum(INITIAL_DEMO_CURRICULUM, 'replace');
+    await storage.importCurriculum(INITIAL_CURRICULUM, 'replace');
     await storage.saveProfile({
       ...state.profile,
-      activeSubjectId: INITIAL_DEMO_CURRICULUM.subjects[0]?.id,
-      activeGradeId: INITIAL_DEMO_CURRICULUM.grades[0]?.id,
+      activeSubjectId: INITIAL_CURRICULUM.subjects[0]?.id,
+      activeGradeId: INITIAL_CURRICULUM.grades[0]?.id,
     });
     await refresh();
   }, [refresh, state.profile]);

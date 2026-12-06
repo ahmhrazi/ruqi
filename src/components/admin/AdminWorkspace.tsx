@@ -1132,10 +1132,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 <div className="md:col-span-2 rounded-2xl border border-slate-200 bg-white p-6 flex flex-wrap items-center justify-between gap-4">
                   <div>
                     <h3 className="font-display text-base font-bold text-slate-900">
-                      إعادة ضبط البيانات التجريبية أو سجل الطالب
+                      إعادة ضبط المنهج الافتراضي أو سجل الطالب
                     </h3>
                     <p className="text-xs text-slate-500">
-                      يمكنك إعادة استعادة المحتوى التجريبي لمادة التاريخ للصف الخامس أو تصفير نقاط الطالب فقط.
+                      يمكنك استعادة المنهج الافتراضي المعتمد (الجغرافيا للصف الخامس) أو تصفير نقاط الطالب فقط.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-3">
@@ -1163,18 +1163,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       onClick={() =>
                         setConfirmState({
                           open: true,
-                          title: 'استعادة المحتوى التجريبي الافتراضي',
-                          message: 'سيتم استبدال المناهج الحالية بالمحتوى التجريبي الأولي لمادة التاريخ للصف الخامس.',
+                          title: 'استعادة المنهج الافتراضي المعتمد',
+                          message: 'سيتم استبدال المناهج الحالية بالمنهج الافتراضي المعتمد (الجغرافيا — الصف الخامس).',
                           onConfirm: async () => {
                             await actions.resetToDemoCurriculum();
                             setConfirmState(null);
-                            showNotice('success', 'تمت استعادة البيانات التجريبية الأولية.');
+                            showNotice('success', 'تمت استعادة المنهج الافتراضي بنجاح.');
                           },
                         })
                       }
                       className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
                     >
-                      استعادة المحتوى التجريبي
+                      استعادة المنهج الافتراضي
                     </button>
                   </div>
                 </div>

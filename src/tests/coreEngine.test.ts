@@ -38,19 +38,93 @@ describe('Phase 1 & 2: Core Engine, Storage & Curriculum Independence', () => {
     await storage.resetStudentProgressOnly();
   });
 
-  it('seeds initial demo curriculum only when database is empty and remains agnostic', async () => {
+  it('seeds adopted default curriculum only when database is empty and migrates untouched legacy demo safely', async () => {
     const seededFirst = await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
     expect(seededFirst).toBe(true);
 
     const state = await storage.loadAll();
     expect(state.subjects).toHaveLength(1);
-    expect(state.subjects[0].name).toBe('التاريخ');
-    expect(state.subjects[0].isDemo).toBe(true);
-    expect(state.questions.length).toBeGreaterThanOrEqual(6);
+    expect(state.subjects[0].name).toBe('الجغرافيا');
+    expect(state.subjects[0].isDemo).toBe(false);
+    expect(state.units[0].title).toBe('الجغرافية الإقتصادية في اليمن');
+    expect(state.lessons[0].title).toBe('الزراعة والرعي');
+    expect(state.lessons[0].isDemo).toBe(false);
+    expect(state.lessons[0].learningCards).toHaveLength(5);
+    expect(state.questions.length).toBeGreaterThanOrEqual(1);
+    expect(state.questions.every((q) => !q.prompt.includes('[سؤال تجريبي]'))).toBe(true);
 
     // Calling seedIfEmpty again must NOT overwrite user changes
     const seededSecond = await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
     expect(seededSecond).toBe(false);
+
+    // Untouched legacy History demo is auto-replaced on startup, while customized curricula are preserved
+    const LEGACY_TS = 1764500000000;
+    await storage.importCurriculum(
+      {
+        schemaVersion: 1,
+        exportedAt: LEGACY_TS,
+        subjects: [
+          {
+            id: 'subj_history_demo',
+            name: 'التاريخ',
+            description: 'قديم',
+            accentColor: '#3287B8',
+            iconName: 'BookOpen',
+            order: 0,
+            isDemo: true,
+            createdAt: LEGACY_TS,
+            updatedAt: LEGACY_TS,
+          },
+        ],
+        grades: [
+          {
+            id: 'grade_5_history',
+            subjectId: 'subj_history_demo',
+            name: 'الصف الخامس',
+            description: '',
+            order: 0,
+            createdAt: LEGACY_TS,
+            updatedAt: LEGACY_TS,
+          },
+        ],
+        units: [
+          {
+            id: 'unit_demo_intro',
+            gradeId: 'grade_5_history',
+            title: 'وحدة قديمة',
+            description: '',
+            order: 0,
+            isDemo: true,
+            createdAt: LEGACY_TS,
+            updatedAt: LEGACY_TS,
+          },
+        ],
+        lessons: [
+          {
+            id: 'lesson_demo_sources',
+            unitId: 'unit_demo_intro',
+            title: 'درس قديم',
+            summary: '',
+            order: 0,
+            estimatedMinutes: 5,
+            isDemo: true,
+            learningCards: [],
+            createdAt: LEGACY_TS,
+            updatedAt: LEGACY_TS,
+          },
+        ],
+        questions: [],
+      },
+      'replace'
+    );
+    const migrated = await storage.replaceLegacyDemoIfUntouched(INITIAL_DEMO_CURRICULUM);
+    expect(migrated).toBe(true);
+    const afterMigrate = await storage.loadAll();
+    expect(afterMigrate.subjects[0].name).toBe('الجغرافيا');
+
+    // Subsequent run must NOT overwrite the adopted (non-legacy) curriculum
+    const migratedAgain = await storage.replaceLegacyDemoIfUntouched(INITIAL_DEMO_CURRICULUM);
+    expect(migratedAgain).toBe(false);
   });
 
   it('proves adding a new Subject -> Grade -> Unit -> Lesson -> Questions requires zero core code changes', async () => {
@@ -301,7 +375,23 @@ describe('Phase 1 & 2: Core Engine, Storage & Curriculum Independence', () => {
   it('tracks points, mastery, mistakes resolution, and achievements accurately', async () => {
     await storage.seedIfEmpty(INITIAL_DEMO_CURRICULUM);
     const state = await storage.loadAll();
-    const questionsById = new Map(state.questions.map((q) => [q.id, q]));
+    const extraTfQuestion: Question<'true_false'> = {
+      id: 'q_track_tf',
+      lessonId: 'lesson_demo_sources',
+      type: 'true_false',
+      prompt: 'تشتهر اليمن بالزراعة في المدرجات الجبلية.',
+      explanation: 'نعم.',
+      difficulty: 'easy',
+      points: 10,
+      order: 1,
+      payload: { correctAnswer: true },
+      createdAt: 1764500000000,
+      updatedAt: 1764500000000,
+    };
+    const questionsById = new Map([
+      ...state.questions.map((q) => [q.id, q] as const),
+      [extraTfQuestion.id, extraTfQuestion],
+    ]);
 
     // Attempt 1: 1 wrong, 1 right
     const outcome1 = processCompletedQuizSession({
@@ -318,7 +408,7 @@ describe('Phase 1 & 2: Core Engine, Storage & Curriculum Independence', () => {
           timeSpentSeconds: 5,
         },
         {
-          questionId: 'q_demo_tf',
+          questionId: 'q_track_tf',
           questionPrompt: 'سؤال 2',
           questionType: 'true_false',
           isCorrect: false,
@@ -336,16 +426,16 @@ describe('Phase 1 & 2: Core Engine, Storage & Curriculum Independence', () => {
     });
 
     expect(outcome1.updatedProfile.totalPoints).toBe(10);
-    expect(outcome1.updatedMistakes.find((m) => m.questionId === 'q_demo_tf')?.resolved).toBe(false);
+    expect(outcome1.updatedMistakes.find((m) => m.questionId === 'q_track_tf')?.resolved).toBe(false);
     expect(outcome1.newlyUnlockedAchievements.some((a) => a.achievementId === 'first_quiz')).toBe(true);
 
-    // Attempt 2: mistakes_review fixes q_demo_tf
+    // Attempt 2: mistakes_review fixes q_track_tf
     const outcome2 = processCompletedQuizSession({
       mode: 'mistakes_review',
       lessonId: 'lesson_demo_sources',
       details: [
         {
-          questionId: 'q_demo_tf',
+          questionId: 'q_track_tf',
           questionPrompt: 'سؤال 2',
           questionType: 'true_false',
           isCorrect: true,
@@ -362,7 +452,7 @@ describe('Phase 1 & 2: Core Engine, Storage & Curriculum Independence', () => {
       now: 1764500060000,
     });
 
-    expect(outcome2.updatedMistakes.find((m) => m.questionId === 'q_demo_tf')?.resolved).toBe(true);
+    expect(outcome2.updatedMistakes.find((m) => m.questionId === 'q_track_tf')?.resolved).toBe(true);
     expect(outcome2.newlyUnlockedAchievements.some((a) => a.achievementId === 'mistake_fixer')).toBe(true);
 
     const analytics = buildStudentAnalytics(

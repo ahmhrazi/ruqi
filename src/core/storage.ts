@@ -428,6 +428,49 @@ export const storage = {
     return true;
   },
 
+  async replaceLegacyDemoIfUntouched(nextDefault: CurriculumSnapshot): Promise<boolean> {
+    const [subjects, units, lessons, questions, profiles] = await Promise.all([
+      getAllFromStore<Subject>(STORES.SUBJECTS),
+      getAllFromStore<Unit>(STORES.UNITS),
+      getAllFromStore<Lesson>(STORES.LESSONS),
+      getAllFromStore<Question>(STORES.QUESTIONS),
+      getAllFromStore<StudentProfile>(STORES.PROFILE),
+    ]);
+
+    const LEGACY_DEMO_TS = 1764500000000;
+    const isUntouchedLegacyDemo =
+      subjects.length === 1 &&
+      subjects[0].id === 'subj_history_demo' &&
+      subjects[0].isDemo === true &&
+      subjects[0].updatedAt === LEGACY_DEMO_TS &&
+      units.length > 0 &&
+      units.every((u) => u.isDemo === true && u.updatedAt === LEGACY_DEMO_TS) &&
+      lessons.length > 0 &&
+      lessons.every((l) => l.isDemo === true && l.updatedAt === LEGACY_DEMO_TS) &&
+      questions.every((q) => q.updatedAt === LEGACY_DEMO_TS);
+
+    if (!isUntouchedLegacyDemo) {
+      return false;
+    }
+
+    await this.importCurriculum(nextDefault, 'replace');
+
+    const defaultSubjId = nextDefault.subjects[0]?.id;
+    const defaultGradeId = nextDefault.grades[0]?.id;
+    const updatedProfiles = profiles
+      .filter((p) => !p.activeSubjectId || p.activeSubjectId === 'subj_history_demo')
+      .map((p) => ({
+        ...p,
+        activeSubjectId: defaultSubjId,
+        activeGradeId: defaultGradeId,
+      }));
+    if (updatedProfiles.length > 0) {
+      await putManyRecords(STORES.PROFILE, updatedProfiles);
+    }
+
+    return true;
+  },
+
   // Curriculum CRUD
   async saveSubject(subject: Subject): Promise<void> {
     await putRecord(STORES.SUBJECTS, subject);
